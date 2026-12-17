@@ -650,14 +650,16 @@ func respondSimilarLocal(c *gin.Context, id int64, includeLocal bool) {
 		respondLocalizedError(c, http.StatusBadGateway, "暂时无法获取推荐", "Failed to load recommendations")
 		return
 	}
-	if !includeLocal && len(items) < 5 {
-		// Keep filling the row with library works instead of showing fewer items.
-		if wider, widerErr := dbpkg.Default().ListSimilarJavs(c.Request.Context(), id, 5, true); widerErr == nil && len(wider) > len(items) {
-			items = wider
-		}
-	}
+	// 关闭「含本地」时必须严格只返回本地没有的作品。
+	// 这里以前有一段「结果不足 5 条就改用含本地的结果补齐」的兜底，
+	// 实际效果是把过滤整个绕过了：库里大部分作品都有本地文件时，
+	// 用户会看到满屏本地已有的推荐，与开关状态相悖。宁可变少也不越权。
 	if items == nil {
 		items = []dbpkg.JavSimilarItem{}
+	}
+	note := ""
+	if !includeLocal && len(items) == 0 {
+		note = "本地库中没有匹配且未入库的作品，可勾选「含本地」查看全部推荐"
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"items":    items,
@@ -665,7 +667,7 @@ func respondSimilarLocal(c *gin.Context, id int64, includeLocal bool) {
 		"cached":   false,
 		"degraded": false,
 		"day":      time.Now().Format("2006-01-02"),
-		"note":     "",
+		"note":     note,
 	})
 }
 
