@@ -65,7 +65,7 @@ export default function JavCard(props) {
   const [similarJlRatings, setSimilarJlRatings] = useState({})
   const [similarNote, setSimilarNote] = useState('')
   const [similarPage, setSimilarPage] = useState(0)
-  const [similarIncludeLocal] = useSimilarIncludeLocal()
+  const [similarIncludeLocal, setSimilarIncludeLocal] = useSimilarIncludeLocal()
   const [similarLoading, setSimilarLoading] = useState(false)
   const [similarError, setSimilarError] = useState('')
   const similarCloseTimerRef = useRef(null)
@@ -235,6 +235,21 @@ export default function JavCard(props) {
   useEffect(() => {
     setSimilarPage(0)
   }, [similarItems])
+  // 「含本地」是全局开关，改了之后已打开的推荐面板要跟着重新拉取，
+  // 否则用户会看到和开关状态不一致的旧结果。
+  // 用 ref 读取最新的 anchor/loader，避免把整个 loadSimilar 塞进依赖数组。
+  const similarIncludeLocalRef = useRef(similarIncludeLocal)
+  const similarReloadRef = useRef(null)
+  similarReloadRef.current = () => {
+    if (!similarAnchorEl) return
+    similarCacheRef.current.clear()
+    loadSimilar(similarIncludeLocal, { refresh: true })
+  }
+  useEffect(() => {
+    if (similarIncludeLocalRef.current === similarIncludeLocal) return
+    similarIncludeLocalRef.current = similarIncludeLocal
+    similarReloadRef.current?.()
+  }, [similarIncludeLocal])
   const coverButtonSizeClassName = portrait ? 'h-7 w-7' : 'h-8 w-8'
   const coverSmallButtonSizeClassName = portrait ? 'h-6 w-6' : 'h-7 w-7'
   const favoriteRatingIconSize = portrait ? 18 : 21
@@ -540,23 +555,17 @@ export default function JavCard(props) {
             ) : null}
           </div>
           {externalLinks.length > 0 ? (
-            <div className="jav-card-cover-action card-hover-focus-visible group/external-links absolute bottom-2 left-2 right-2 z-10 flex max-w-[calc(100%-1rem)] items-center opacity-0 transition-opacity group-hover:opacity-100">
-              {portrait ? (
-                <button
-                  type="button"
-                  aria-label={zh('外部链接', 'External links')}
-                  className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
-                >
-                  <LinkRoundedIcon sx={{ fontSize: 16 }} />
-                </button>
-              ) : null}
-              <div
-                className={
-                  portrait
-                    ? 'pointer-events-none invisible absolute bottom-full left-0 flex w-max max-w-full flex-wrap items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible'
-                    : 'flex flex-wrap items-center gap-1.5'
-                }
+            <div className="jav-card-cover-action card-hover-focus-visible group/external-links absolute bottom-2 left-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+              {/* 折叠式：平时只占一个格子，悬停/聚焦时向上浮层展开全部站点，
+                  避免横版卡片底部被一排站点图标铺满。 */}
+              <button
+                type="button"
+                aria-label={zh('外部链接', 'External links')}
+                className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
               >
+                <LinkRoundedIcon sx={{ fontSize: 16 }} />
+              </button>
+              <div className="pointer-events-none invisible absolute bottom-full left-0 flex w-max max-w-full flex-wrap items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible">
                 {externalLinks.map((site) => (
                   <Tooltip
                     key={site.key}
@@ -953,6 +962,24 @@ export default function JavCard(props) {
                     {zh('相似推荐', 'Similar recommendations')}
                   </span>
                   <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-gray-400">
+                    {/* 本地新增：直接在这里切换推荐是否包含已在本地库的作品，
+                        与顶栏的「含本地」是同一个开关（共享 localStorage）。 */}
+                    <label
+                      className="flex cursor-pointer select-none items-center gap-0.5 text-gray-500"
+                      title={zh(
+                        '推荐内容是否包含已在本地仓库的作品',
+                        'Include items already in the local library'
+                      )}
+                    >
+                      <input
+                        type="checkbox"
+                        className="h-3 w-3 cursor-pointer accent-blue-600"
+                        checked={Boolean(similarIncludeLocal)}
+                        onChange={(event) => setSimilarIncludeLocal(event.target.checked)}
+                        aria-label={zh('包含本地已有', 'Include local items')}
+                      />
+                      {zh('含本地', 'Include local')}
+                    </label>
                     {similarPage > 0 ? (
                       <button
                         type="button"
