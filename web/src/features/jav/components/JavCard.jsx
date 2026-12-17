@@ -953,7 +953,7 @@ export default function JavCard(props) {
           >
             <ClickAwayListener onClickAway={() => setSimilarAnchorEl(null)}>
               <div
-                className="w-[320px] rounded-lg border border-gray-200 bg-white p-2 shadow-xl"
+                className="w-[380px] rounded-lg border border-gray-200 bg-white p-2 shadow-xl"
                 onMouseEnter={clearSimilarCloseTimer}
                 onMouseLeave={scheduleSimilarClose}
               >
@@ -1085,7 +1085,7 @@ export default function JavCard(props) {
                           key={`${row.id || row.code || 'row'}-${rowIndex}`}
                           role="button"
                           tabIndex={0}
-                          className="card-modal-trigger flex w-full cursor-pointer items-center gap-2 rounded-md p-1.5 text-left transition hover:bg-gray-50"
+                          className="card-modal-trigger group/related-row flex w-full cursor-pointer items-center gap-2 rounded-md p-1.5 text-left transition hover:bg-gray-50"
                           onClick={openSimilarRow}
                           onKeyDown={(event) => {
                             if (event.key !== 'Enter' && event.key !== ' ') return
@@ -1127,32 +1127,35 @@ export default function JavCard(props) {
                             >
                               {getJavDisplayTitle(row, translateTitle)}
                             </div>
-                            {Array.isArray(row?.reasons) && row.reasons.length > 0 ? (
+                            {/* 只展示演员作为匹配原因。片商来源集中在同一
+                                片商名下（如 SOD Create），标签也往往相同，
+                                两条占了两行却几乎不提供区分度，纯占空间。 */}
+                            {Array.isArray(row?.reasons) &&
+                            row.reasons.some((reason) => reason?.kind === 'idol') ? (
                               <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                {row.reasons.slice(0, 3).map((reason, reasonIndex) => {
-                                  const kindLabel =
-                                    {
-                                      idol: zh('演员', 'Idol'),
-                                      series: zh('系列', 'Series'),
-                                      studio: zh('片商', 'Studio'),
-                                      tag: zh('标签', 'Tag'),
-                                    }[reason?.kind] || ''
-                                  const label = `${kindLabel}${kindLabel ? '·' : ''}${reason?.name || ''}`
-                                  return (
-                                    <span
-                                      key={`${reason?.kind || 'reason'}-${reason?.name || reasonIndex}`}
-                                      className="max-w-full truncate rounded bg-blue-50 px-1 py-px text-[10px] leading-4 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                                      title={label}
-                                    >
-                                      {label}
-                                    </span>
-                                  )
-                                })}
+                                {row.reasons
+                                  .filter((reason) => reason?.kind === 'idol')
+                                  .slice(0, 2)
+                                  .map((reason, reasonIndex) => {
+                                    const label = String(reason?.name || '').trim()
+                                    if (!label) return null
+                                    return (
+                                      <span
+                                        key={`idol-${label}-${reasonIndex}`}
+                                        className="max-w-full truncate rounded bg-blue-50 px-1 py-px text-[10px] leading-4 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                                        title={zh(`演员 ${label}`, `Idol ${label}`)}
+                                      >
+                                        {label}
+                                      </span>
+                                    )
+                                  })}
                               </div>
                             ) : null}
                           </div>
                           {javdbHref || javlibraryHref ? (
-                            <span className="flex shrink-0 items-center gap-1">
+                            // 平时隐藏站点图标，把宽度让给标题；悬停或键盘聚焦时才出现。
+                            // 面板宽度有限，两个常显图标会把标题挤成三四个字。
+                            <span className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-focus-within/related-row:opacity-100 group-hover/related-row:opacity-100">
                               {javdbHref ? (
                                 <a
                                   href={javdbHref}
