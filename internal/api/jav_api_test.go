@@ -16,6 +16,7 @@ import (
 	dbpkg "javboss/internal/db"
 	"javboss/internal/jav/scrape"
 	"javboss/internal/models"
+	"javboss/internal/util"
 
 	"github.com/gin-gonic/gin"
 )
@@ -101,7 +102,7 @@ func acceptJavSampleImageURL(_ context.Context, _ string) (bool, error) {
 
 func TestLookupJavSampleImagesByProviderFallsBackFromJavMenuToJavBus(t *testing.T) {
 	var calls []scrape.Provider
-	images, err := lookupJavSampleImagesByProvider(context.Background(), "IPX-228", func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	images, err := lookupJavSampleImagesByProvider(context.Background(), &models.Jav{Code: "IPX-228"}, false, func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
 		if code != "IPX-228" {
 			t.Fatalf("unexpected code: %q", code)
 		}
@@ -144,7 +145,7 @@ func TestLookupJavSampleImagesByProviderFallsBackFromJavMenuToJavBus(t *testing.
 
 func TestLookupJavSampleImagesByProviderStopsAfterJavMenuSuccess(t *testing.T) {
 	var calls []scrape.Provider
-	images, err := lookupJavSampleImagesByProvider(context.Background(), "IPX-228", func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	images, err := lookupJavSampleImagesByProvider(context.Background(), &models.Jav{Code: "IPX-228"}, false, func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
 		calls = append(calls, provider)
 		if provider != scrape.ProviderJavMenu {
 			return nil, errors.New("JavBus must not be called after JavMenu succeeds")
@@ -166,40 +167,70 @@ func TestLookupJavSampleImagesByProviderStopsAfterJavMenuSuccess(t *testing.T) {
 	}
 }
 
-func TestLookupFC2SampleImagesProviderOrder(t *testing.T) {
+func TestRefreshJavSampleImagesSkipsCurrentList(t *testing.T) {
+	const oldURL = "https://example.org/old.jpg"
+	const newURL = "https://example.org/new.jpg"
+	item := &models.Jav{Code: "IPX-228", SampleImages: models.JavSampleImages{{ThumbnailURL: oldURL, DetailURL: oldURL}}}
+	for _, alternate := range []scrape.Provider{scrape.ProviderJavMenu, scrape.ProviderJavBus, scrape.ProviderUnknown} {
+		t.Run(alternate.String(), func(t *testing.T) {
+			lookup := func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+				url := oldURL
+				if provider == alternate {
+					url = newURL
+				}
+				return &scrape.JavInfo{SampleImages: []scrape.SampleImage{{DetailURL: url}}}, nil
+			}
+			images, err := lookupJavSampleImagesByProvider(t.Context(), item, true, lookup, acceptJavSampleImageURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if alternate == scrape.ProviderUnknown {
+				if len(images) != 0 {
+					t.Fatalf("returned current images: %v", images)
+				}
+			} else if len(images) != 1 || images[0].DetailURL != newURL {
+				t.Fatalf("expected alternate images, got %v", images)
+			}
+		})
+	}
+}
+
+func TestLookupFC2SampleImagesUsesOnlyFreeJavBT(t *testing.T) {
+	timeout := errors.New("timeout")
 	for _, tc := range []struct {
-		name           string
-		apiErr         error
-		empty, invalid bool
-		want           []scrape.Provider
+		name, code         string
+		lookupErr, wantErr error
+		empty, invalid     bool
+		wantImages         int
 	}{
-		{name: "api success", want: []scrape.Provider{scrape.ProviderJavDBAPI}},
-		{name: "api not found", apiErr: scrape.ErrNotFound, want: []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox}},
-		{name: "api failed", apiErr: errors.New("timeout"), want: []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox}},
-		{name: "api empty", empty: true, want: []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox}},
-		{name: "api image invalid", invalid: true, want: []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox}},
+		{name: "standard", code: " fc2-ppv-0012345 ", wantImages: 1},
+		{name: "compact", code: "FC2PPV0012345", wantImages: 1},
+		{name: "underscores", code: "FC2_PPV_0012345", wantImages: 1},
+		{name: "not found", code: "FC2-PPV-0012345", lookupErr: scrape.ErrNotFound},
+		{name: "failed", code: "FC2-PPV-0012345", lookupErr: timeout, wantErr: timeout},
+		{name: "empty", code: "FC2-PPV-0012345", empty: true},
+		{name: "invalid image", code: "FC2-PPV-0012345", invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []scrape.Provider
-			images, err := lookupJavSampleImagesByProvider(context.Background(), " fc2-ppv-1234567 ", func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+			images, err := lookupJavSampleImagesByProvider(t.Context(), &models.Jav{Code: tc.code}, false, func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
 				calls = append(calls, provider)
-				if provider == scrape.ProviderJavDBAPI {
-					if tc.apiErr != nil {
-						return nil, tc.apiErr
-					}
-					if tc.empty {
-						return &scrape.JavInfo{}, nil
-					}
+				if code != "FC2-PPV-0012345" {
+					t.Fatalf("unexpected lookup: %s %q", provider, code)
 				}
-				return &scrape.JavInfo{SampleImages: []scrape.SampleImage{{DetailURL: provider.String()}}}, nil
-			}, func(_ context.Context, url string) (bool, error) {
-				return !tc.invalid || url != scrape.ProviderJavDBAPI.String(), nil
+				if tc.lookupErr != nil {
+					return nil, tc.lookupErr
+				}
+				if tc.empty {
+					return &scrape.JavInfo{}, nil
+				}
+				return &scrape.JavInfo{SampleImages: []scrape.SampleImage{{DetailURL: "sample.jpg"}}}, nil
+			}, func(context.Context, string) (bool, error) {
+				return !tc.invalid, nil
 			})
-			if err != nil || len(images) != 1 || images[0].DetailURL != tc.want[len(tc.want)-1].String() {
-				t.Fatalf("images = %v, err = %v", images, err)
-			}
-			if !reflect.DeepEqual(calls, tc.want) {
-				t.Fatalf("providers = %v, want %v", calls, tc.want)
+			wantCalls := []scrape.Provider{scrape.ProviderFreeJavBT}
+			if !reflect.DeepEqual(calls, wantCalls) || !errors.Is(err, tc.wantErr) || len(images) != tc.wantImages {
+				t.Fatalf("calls = %v, images = %v, err = %v", calls, images, err)
 			}
 		})
 	}
@@ -207,7 +238,7 @@ func TestLookupFC2SampleImagesProviderOrder(t *testing.T) {
 
 func TestLookupJavSampleImagesByProviderPreservesTemporaryErrors(t *testing.T) {
 	temporaryErr := errors.New("network timeout")
-	images, err := lookupJavSampleImagesByProvider(context.Background(), "IPX-228", func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	images, err := lookupJavSampleImagesByProvider(context.Background(), &models.Jav{Code: "IPX-228"}, false, func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
 		switch provider {
 		case scrape.ProviderJavMenu:
 			return nil, temporaryErr
@@ -229,7 +260,7 @@ func TestLookupJavSampleImagesByProviderPreservesTemporaryErrors(t *testing.T) {
 }
 
 func TestLookupJavSampleImagesByProviderTreatsConfirmedMissAsNotFound(t *testing.T) {
-	images, err := lookupJavSampleImagesByProvider(context.Background(), "IPX-228", func(_ context.Context, _ string, _ scrape.Provider) (*scrape.JavInfo, error) {
+	images, err := lookupJavSampleImagesByProvider(context.Background(), &models.Jav{Code: "IPX-228"}, false, func(_ context.Context, _ string, _ scrape.Provider) (*scrape.JavInfo, error) {
 		return nil, scrape.ErrNotFound
 	}, acceptJavSampleImageURL)
 	if err != nil {
@@ -245,7 +276,8 @@ func TestLookupJavSampleImagesByProviderValidatesLastDetailURLAndFallsBack(t *te
 	var validated []string
 	images, err := lookupJavSampleImagesByProvider(
 		context.Background(),
-		"IPX-228",
+		&models.Jav{Code: "IPX-228"},
+		false,
 		func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
 			calls = append(calls, provider)
 			return &scrape.JavInfo{SampleImages: []scrape.SampleImage{
@@ -420,7 +452,10 @@ func TestResolveJavByCodeUsesScrapedMetadataAndCover(t *testing.T) {
 	router := gin.New()
 	router.POST("/jav/by-code", func(c *gin.Context) {
 		resolveJavByCodeWithDeps(c, javResolveDependencies{
-			resolveInfo: func(_ context.Context, codes, uncensored []string) (*scrape.JavInfo, error) {
+			// 上游把候选参数合成 util.JavCodeCandidates
+			resolveInfo: func(_ context.Context, candidates util.JavCodeCandidates) (*scrape.JavInfo, error) {
+				codes := candidates.All()
+				uncensored := candidates.Uncensored
 				if len(codes) != 1 || codes[0] != "MUDR-032" || len(uncensored) != 1 || uncensored[0] != "MUDR-032" {
 					t.Fatalf("resolve codes = %v, uncensored = %v", codes, uncensored)
 				}
@@ -512,7 +547,7 @@ func TestResolveJavByCodeReturnsBeforeScrapeFinishes(t *testing.T) {
 	router := gin.New()
 	router.POST("/jav/by-code", func(c *gin.Context) {
 		resolveJavByCodeWithDeps(c, javResolveDependencies{
-			resolveInfo: func(context.Context, []string, []string) (*scrape.JavInfo, error) {
+			resolveInfo: func(context.Context, util.JavCodeCandidates) (*scrape.JavInfo, error) {
 				close(scrapeStarted)
 				<-releaseScrape
 				return &scrape.JavInfo{Code: "FAST-001", Title: "Scraped", ReleaseUnix: 1700000000}, nil
@@ -579,7 +614,7 @@ func TestResolveJavByCodeFallsBackWhenScrapeFails(t *testing.T) {
 	router := gin.New()
 	router.POST("/jav/by-code", func(c *gin.Context) {
 		resolveJavByCodeWithDeps(c, javResolveDependencies{
-			resolveInfo:   func(context.Context, []string, []string) (*scrape.JavInfo, error) { return nil, scrape.ErrNotFound },
+			resolveInfo:   func(context.Context, util.JavCodeCandidates) (*scrape.JavInfo, error) { return nil, scrape.ErrNotFound },
 			downloadCover: func(_ context.Context, _ string, url string) { downloadedURL = url },
 			onEnrichDone:  func() { close(enrichDone) },
 		})
@@ -636,8 +671,9 @@ func TestResolveJavByCodeBackfillsExistingIncompleteRecord(t *testing.T) {
 	router := gin.New()
 	router.POST("/jav/by-code", func(c *gin.Context) {
 		resolveJavByCodeWithDeps(c, javResolveDependencies{
-			resolveInfo: func(_ context.Context, codes, _ []string) (*scrape.JavInfo, error) {
+			resolveInfo: func(_ context.Context, candidates util.JavCodeCandidates) (*scrape.JavInfo, error) {
 				resolveCalls++
+				codes := candidates.All()
 				if len(codes) != 1 || codes[0] != "MUDR-032" {
 					t.Fatalf("resolve codes = %v", codes)
 				}
@@ -717,7 +753,7 @@ func TestResolveJavByCodeDoesNotRescrapeCompleteRecord(t *testing.T) {
 	router := gin.New()
 	router.POST("/jav/by-code", func(c *gin.Context) {
 		resolveJavByCodeWithDeps(c, javResolveDependencies{
-			resolveInfo: func(context.Context, []string, []string) (*scrape.JavInfo, error) {
+			resolveInfo: func(context.Context, util.JavCodeCandidates) (*scrape.JavInfo, error) {
 				resolveCalls++
 				return &scrape.JavInfo{Code: "COMP-001", Provider: scrape.ProviderJavBus}, nil
 			},

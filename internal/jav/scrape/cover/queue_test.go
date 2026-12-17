@@ -75,7 +75,7 @@ func TestDownloadCoverRejectsSmallFile(t *testing.T) {
 	defer server.Close()
 
 	manager := &queue{coverDir: t.TempDir()}
-	err := downloadCover(context.Background(), manager.coverDir, "ABC-001", server.URL+"/small.jpg", false)
+	err := downloadCover(context.Background(), manager.coverDir, "ABC-001", server.URL+"/small.jpg")
 	if !errors.Is(err, errInvalidCover) {
 		t.Fatalf("downloadCover error = %v, want errInvalidCover", err)
 	}
@@ -122,7 +122,7 @@ func TestDownloadCoverImageSizeLimit(t *testing.T) {
 						}))
 						defer server.Close()
 						manager := &queue{coverDir: t.TempDir()}
-						err = downloadCover(context.Background(), manager.coverDir, code, server.URL+"/cover."+format, false)
+						err = downloadCover(context.Background(), manager.coverDir, code, server.URL+"/cover."+format)
 						if size < 5*1024 {
 							if !errors.Is(err, errInvalidCover) {
 								t.Fatalf("downloadCover error = %v, want errInvalidCover", err)
@@ -144,7 +144,7 @@ func TestDownloadCoverImageSizeLimit(t *testing.T) {
 						if err != nil || !bytes.Equal(got, data.Bytes()) {
 							t.Fatalf("downloaded image differs from source: %v", err)
 						}
-						if err := handleTask(context.Background(), manager.coverDir, manager.providers, code); err != nil || requests != 1 {
+						if err := manager.handleTask(context.Background(), code); err != nil || requests != 1 {
 							t.Fatalf("existing cover was not reused: requests=%d err=%v", requests, err)
 						}
 						if err := os.WriteFile(path, data.Bytes()[:5*1024-1], 0o644); err != nil {
@@ -210,30 +210,33 @@ func TestHandleTaskRetriesAfterSmallCover(t *testing.T) {
 	}))
 	defer server.Close()
 
-	originalLookup := lookupJavByCode
+	const release = int64(1704067200)
+	originalLookup := lookupJavByCodeAndDate
 	calls := map[scrape.Provider]int{}
-	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+	lookupJavByCodeAndDate = func(_ context.Context, code string, provider scrape.Provider, releaseUnix int64) (*scrape.JavInfo, error) {
+		if releaseUnix != release {
+			t.Fatalf("provider %s release=%d, want %d", provider, releaseUnix, release)
+		}
 		calls[provider]++
 		switch provider {
-		case scrape.ProviderJavDatabase:
-			return &scrape.JavInfo{CoverURL: server.URL + "/small.jpg"}, nil
 		case scrape.ProviderJavBus:
+			return &scrape.JavInfo{CoverURL: server.URL + "/small.jpg"}, nil
+		case scrape.ProviderAvsox:
 			return &scrape.JavInfo{CoverURL: server.URL + "/valid.jpg"}, nil
 		default:
 			return nil, scrape.ErrNotFound
 		}
 	}
-	t.Cleanup(func() { lookupJavByCode = originalLookup })
+	t.Cleanup(func() { lookupJavByCodeAndDate = originalLookup })
 
-	manager := &queue{
-		coverDir:  t.TempDir(),
-		providers: []scrape.Provider{scrape.ProviderJavDatabase, scrape.ProviderJavBus},
-	}
-	if err := handleTask(context.Background(), manager.coverDir, manager.providers, "ABC-001"); err != nil {
+	manager := newQueue(t.TempDir(), func(context.Context, string) (*bool, int64, error) {
+		return nil, release, nil
+	})
+	if err := manager.handleTask(context.Background(), "ABC-001"); err != nil {
 		t.Fatalf("handleTask: %v", err)
 	}
 
-	if calls[scrape.ProviderJavDatabase] != 1 || calls[scrape.ProviderJavBus] != 1 {
+	if calls[scrape.ProviderAvsox] != 1 || calls[scrape.ProviderJavBus] != 1 {
 		t.Fatalf("unexpected provider calls: %#v", calls)
 	}
 	info, err := os.Stat(filepath.Join(manager.coverDir, "abc-001.jpg"))
@@ -246,11 +249,87 @@ func TestHandleTaskRetriesAfterSmallCover(t *testing.T) {
 	if !exists(manager.coverDir, "ABC-001") {
 		t.Fatal("fallback cover must be discoverable")
 	}
-	if err := handleTask(context.Background(), manager.coverDir, manager.providers, "ABC-001"); err != nil {
+	if err := manager.handleTask(context.Background(), "ABC-001"); err != nil {
 		t.Fatal(err)
 	}
-	if calls[scrape.ProviderJavDatabase] != 1 || calls[scrape.ProviderJavBus] != 1 {
+	if calls[scrape.ProviderAvsox] != 1 || calls[scrape.ProviderJavBus] != 1 {
 		t.Fatalf("existing cover triggered another download: %#v", calls)
+	}
+}
+
+func TestCoverProviderOrderByClassification(t *testing.T) {
+	const release = int64(1704067200)
+	yes, no := true, false
+	dbErr := errors.New("database unavailable")
+	for _, tc := range []struct {
+		name           string
+		code, wantCode string
+		uncensored     *bool
+		lookupErr      error
+		want           []scrape.Provider
+	}{
+		{"censored", "ABC-001", "abc-001", &no, nil, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDatabase, scrape.ProviderThePornDB, scrape.ProviderJavMenu}},
+		{"uncensored", "ABC-001", "abc-001", &yes, nil, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox}},
+		{"unknown", "ABC-001", "abc-001", nil, nil, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox, scrape.ProviderJavMenu}},
+		{"fc2 takes priority", "FC2-PPV-1234567", "FC2-PPV-1234567", &no, nil, []scrape.Provider{scrape.ProviderAirAV, scrape.ProviderFreeJavBT, scrape.ProviderAvsox}},
+		{"fc2 alias", "FC2_PPV_0012345", "FC2-PPV-0012345", &no, nil, []scrape.Provider{scrape.ProviderAirAV, scrape.ProviderFreeJavBT, scrape.ProviderAvsox}},
+		{"lookup failure", "ABC-001", "abc-001", nil, dbErr, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ordinary, dated := lookupJavByCode, lookupJavByCodeAndDate
+			t.Cleanup(func() { lookupJavByCode, lookupJavByCodeAndDate = ordinary, dated })
+			var calls []scrape.Provider
+			lookupJavByCode = func(_ context.Context, _ string, provider scrape.Provider) (*scrape.JavInfo, error) {
+				t.Fatalf("unexpected undated lookup for %s", provider)
+				return nil, scrape.ErrNotFound
+			}
+			lookupJavByCodeAndDate = func(_ context.Context, code string, provider scrape.Provider, releaseUnix int64) (*scrape.JavInfo, error) {
+				if code != tc.wantCode || releaseUnix != release {
+					t.Fatalf("unexpected lookup for %s: code=%q release=%d", provider, code, releaseUnix)
+				}
+				calls = append(calls, provider)
+				return nil, scrape.ErrNotFound
+			}
+			manager := newQueue(t.TempDir(), func(_ context.Context, code string) (*bool, int64, error) {
+				if code != strings.ToLower(tc.code) {
+					t.Fatalf("unexpected metadata lookup for %q", code)
+				}
+				return tc.uncensored, release, tc.lookupErr
+			})
+			err := manager.handleTask(t.Context(), tc.code)
+			if !errors.Is(err, tc.lookupErr) || !slices.Equal(calls, tc.want) {
+				t.Fatalf("calls=%v err=%v, want %v err=%v", calls, err, tc.want, tc.lookupErr)
+			}
+		})
+	}
+}
+
+func TestHandleTaskFallsBackToJavMenu(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(bytes.Repeat([]byte("x"), int(minValidCoverSizeBytes)))
+	}))
+	defer server.Close()
+
+	originalLookup := lookupJavByCode
+	t.Cleanup(func() { lookupJavByCode = originalLookup })
+	var calls []scrape.Provider
+	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+		calls = append(calls, provider)
+		if provider != scrape.ProviderJavMenu {
+			return nil, scrape.ErrNotFound
+		}
+		return &scrape.JavInfo{Code: code, CoverURL: server.URL + "/poster.jpg"}, nil
+	}
+	manager := newQueue(t.TempDir(), func(context.Context, string) (*bool, int64, error) {
+		return nil, 0, nil
+	})
+	if err := manager.handleTask(t.Context(), "GANA-1688"); err != nil {
+		t.Fatal(err)
+	}
+	want := []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox, scrape.ProviderJavMenu}
+	if !slices.Equal(calls, want) || !exists(manager.coverDir, "GANA-1688") {
+		t.Fatalf("expected a JavMenu cover after earlier misses, providers = %v", calls)
 	}
 }
 
@@ -270,17 +349,17 @@ func TestHandleTaskFC2UsesBuiltInCoverProviders(t *testing.T) {
 	defer server.Close()
 
 	for _, tc := range []struct {
-		name     string
-		apiPath  string
-		apiErr   error
-		fallback bool
+		name        string
+		primaryPath string
+		primaryErr  error
+		fallback    bool
 	}{
-		{name: "api cover", apiPath: "/cover.jpg"},
-		{name: "api not found", apiErr: scrape.ErrNotFound, fallback: true},
-		{name: "api failure", apiErr: errors.New("request failed"), fallback: true},
-		{name: "no api cover", fallback: true},
-		{name: "cover download missing", apiPath: "/missing.jpg", fallback: true},
-		{name: "cover too small", apiPath: "/small.jpg", fallback: true},
+		{name: "primary cover", primaryPath: "/cover.jpg"},
+		{name: "primary not found", primaryErr: scrape.ErrNotFound, fallback: true},
+		{name: "primary failure", primaryErr: errors.New("request failed"), fallback: true},
+		{name: "no primary cover", fallback: true},
+		{name: "cover download missing", primaryPath: "/missing.jpg", fallback: true},
+		{name: "cover too small", primaryPath: "/small.jpg", fallback: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			originalLookup := lookupJavByCode
@@ -288,42 +367,38 @@ func TestHandleTaskFC2UsesBuiltInCoverProviders(t *testing.T) {
 			var calls []scrape.Provider
 			lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
 				calls = append(calls, provider)
-				if code != "fc2-ppv-1234567" {
+				if code != "FC2-PPV-1234567" {
 					t.Fatalf("lookup code = %q", code)
 				}
 				switch provider {
-				case scrape.ProviderJavBus, scrape.ProviderJavDatabase, scrape.ProviderThePornDB:
-					return nil, scrape.ErrNotFound
-				case scrape.ProviderJavDBAPI:
-					if tc.apiErr != nil {
-						return nil, tc.apiErr
+				case scrape.ProviderAirAV:
+					if tc.primaryErr != nil {
+						return nil, tc.primaryErr
 					}
 					info := &scrape.JavInfo{}
-					if tc.apiPath != "" {
-						info.CoverURL = server.URL + tc.apiPath
+					if tc.primaryPath != "" {
+						info.CoverURL = server.URL + tc.primaryPath
 					}
 					return info, nil
-				case scrape.ProviderAvsox:
+				case scrape.ProviderFreeJavBT:
 					return &scrape.JavInfo{CoverURL: server.URL + "/fallback.jpg"}, nil
 				default:
 					t.Fatalf("unexpected FC2 cover provider: %s", provider)
 					return nil, scrape.ErrNotFound
 				}
 			}
-			manager := newQueue(t.TempDir())
-			if err := handleTask(context.Background(), manager.coverDir, manager.providers, " FC2-PPV-1234567 "); err != nil {
+			manager := newQueue(t.TempDir(), nil)
+			if err := manager.handleTask(context.Background(), " FC2PPV1234567 "); err != nil {
 				t.Fatal(err)
 			}
-			wantCalls := []scrape.Provider{
-				scrape.ProviderJavBus, scrape.ProviderJavDatabase, scrape.ProviderThePornDB, scrape.ProviderJavDBAPI,
-			}
+			wantCalls := []scrape.Provider{scrape.ProviderAirAV}
 			if tc.fallback {
-				wantCalls = append(wantCalls, scrape.ProviderAvsox)
+				wantCalls = append(wantCalls, scrape.ProviderFreeJavBT)
 			}
 			if !slices.Equal(calls, wantCalls) {
 				t.Fatalf("providers = %v, want %v", calls, wantCalls)
 			}
-			if !exists(manager.coverDir, "FC2-PPV-1234567") {
+			if !exists(manager.coverDir, "FC2PPV1234567") {
 				t.Fatal("downloaded FC2 cover was not found")
 			}
 		})
@@ -366,16 +441,17 @@ func TestCoverProviderTimeoutContinuesWithFreshBudget(t *testing.T) {
 				}
 				return &scrape.JavInfo{CoverURL: server.URL + "/cover.jpg"}, nil
 			}
-			manager := newQueue(t.TempDir())
-			manager.providers = []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDBAPI}
+			dir := t.TempDir()
+			providers := []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox}
 			started := time.Now()
-			if err := handleTask(t.Context(), manager.coverDir, manager.providers, "FC2-PPV-1234567"); err != nil {
+			uncensored := true
+			if err := downloadCoverFromProviders(t.Context(), dir, "120326_100", &uncensored, 0); err != nil {
 				t.Fatal(err)
 			}
 			if elapsed := time.Since(started); elapsed > 10*time.Second {
 				t.Fatalf("provider lookup and download did not share an 8 second budget: %s", elapsed)
 			}
-			if !slices.Equal(calls, manager.providers) || !exists(manager.coverDir, "FC2-PPV-1234567") {
+			if !slices.Equal(calls, providers) || !exists(dir, "120326_100") {
 				t.Fatalf("fallback did not download a cover: providers=%v", calls)
 			}
 		})
@@ -394,173 +470,11 @@ func TestCoverProviderStopsWhenParentCanceled(t *testing.T) {
 		<-providerCtx.Done()
 		return nil, providerCtx.Err()
 	}
-	manager := newQueue(t.TempDir())
-	if err := handleTask(ctx, manager.coverDir, manager.providers, "ABC-001"); !errors.Is(err, context.Canceled) {
+	manager := newQueue(t.TempDir(), nil)
+	if err := manager.handleTask(ctx, "ABC-001"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("handleTask error = %v, want context canceled", err)
 	}
 	if calls != 1 {
 		t.Fatalf("provider calls = %d, want 1", calls)
 	}
-}
-
-func TestDownloadCoverFromProvidersPrefersWideCover(t *testing.T) {
-	wide := encodeTestCover(t, 1200, 800)
-	narrow := encodeTestCover(t, 600, 400)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		if r.URL.Path == "/wide.jpg" {
-			_, _ = w.Write(wide)
-			return
-		}
-		_, _ = w.Write(narrow)
-	}))
-	defer server.Close()
-
-	originalLookup := lookupJavByCode
-	t.Cleanup(func() { lookupJavByCode = originalLookup })
-	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
-		switch provider {
-		case scrape.ProviderJavBus:
-			return &scrape.JavInfo{CoverURL: server.URL + "/narrow.jpg"}, nil
-		case scrape.ProviderJavDatabase:
-			return &scrape.JavInfo{CoverURL: server.URL + "/wide.jpg"}, nil
-		default:
-			return nil, scrape.ErrNotFound
-		}
-	}
-
-	coverDir := t.TempDir()
-	providers := []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDatabase}
-	if err := downloadCoverFromProviders(context.Background(), coverDir, providers, "ABC-001"); err != nil {
-		t.Fatal(err)
-	}
-	path, ok := FindPath(coverDir, "ABC-001")
-	if !ok {
-		t.Fatal("cover not found")
-	}
-	width, ok := coverImageWidth(path)
-	if !ok || width != 1200 {
-		t.Fatalf("cover width = %d (ok=%t), want 1200", width, ok)
-	}
-}
-
-func TestRefreshCoverReplacesNarrowFile(t *testing.T) {
-	narrow := encodeTestCover(t, 400, 300)
-	wide := encodeTestCover(t, 1200, 800)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write(wide)
-	}))
-	defer server.Close()
-
-	coverDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(coverDir, "abc-001.jpg"), narrow, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	originalLookup := lookupJavByCode
-	t.Cleanup(func() { lookupJavByCode = originalLookup })
-	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
-		return &scrape.JavInfo{CoverURL: server.URL + "/wide.jpg"}, nil
-	}
-
-	providers := []scrape.Provider{scrape.ProviderJavBus}
-	if err := handleTaskWithOptions(context.Background(), coverDir, providers, "ABC-001", true); err != nil {
-		t.Fatal(err)
-	}
-	path, _ := FindPath(coverDir, "ABC-001")
-	if width, ok := coverImageWidth(path); !ok || width != 1200 {
-		t.Fatalf("refreshed width = %d (ok=%t), want 1200", width, ok)
-	}
-}
-
-func TestRefreshCoverKeepsWiderExistingFile(t *testing.T) {
-	wide := encodeTestCover(t, 1200, 800)
-	narrow := encodeTestCover(t, 500, 400)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/jpeg")
-		_, _ = w.Write(narrow)
-	}))
-	defer server.Close()
-
-	coverDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(coverDir, "abc-001.jpg"), wide, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	originalLookup := lookupJavByCode
-	t.Cleanup(func() { lookupJavByCode = originalLookup })
-	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
-		return &scrape.JavInfo{CoverURL: server.URL + "/narrow.jpg"}, nil
-	}
-
-	providers := []scrape.Provider{scrape.ProviderJavBus}
-	if err := handleTaskWithOptions(context.Background(), coverDir, providers, "ABC-001", true); err != nil {
-		t.Fatal(err)
-	}
-	path, _ := FindPath(coverDir, "ABC-001")
-	if width, ok := coverImageWidth(path); !ok || width != 1200 {
-		t.Fatalf("existing width = %d (ok=%t), want 1200", width, ok)
-	}
-}
-
-func TestEnqueueForceIsIndependentFromRegularEnqueue(t *testing.T) {
-	manager := &queue{
-		tasks:      make(chan string, 2),
-		forceTasks: make(chan string, 2),
-		scheduled:  make(map[string]struct{}),
-	}
-	manager.Enqueue("ABC-001")
-	manager.enqueueForce("ABC-001")
-	if len(manager.tasks) != 1 || len(manager.forceTasks) != 1 {
-		t.Fatalf("tasks=%d forceTasks=%d, want 1/1", len(manager.tasks), len(manager.forceTasks))
-	}
-	manager.enqueueForce("ABC-001")
-	if len(manager.forceTasks) != 1 {
-		t.Fatalf("duplicate force task queued: %d", len(manager.forceTasks))
-	}
-}
-
-func TestRefreshLowQualityCoversEnqueuesNarrowFiles(t *testing.T) {
-	coverDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(coverDir, "narrow.jpg"), encodeTestCover(t, 400, 300), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(coverDir, "wide.jpg"), encodeTestCover(t, 900, 600), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	manager := &queue{
-		coverDir:   coverDir,
-		forceTasks: make(chan string, 4),
-		scheduled:  make(map[string]struct{}),
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go manager.refreshLowQualityCovers(ctx)
-
-	select {
-	case code := <-manager.forceTasks:
-		if code != "narrow" {
-			t.Fatalf("refreshed code = %q, want narrow", code)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("timed out waiting for the low-quality cover refresh")
-	}
-	if len(manager.forceTasks) != 0 {
-		t.Fatalf("wide cover was queued: %d", len(manager.forceTasks))
-	}
-}
-
-func encodeTestCover(t *testing.T, width, height int) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	if err := jpeg.Encode(&buf, img, nil); err != nil {
-		t.Fatal(err)
-	}
-	data := buf.Bytes()
-	if len(data) < int(minValidCoverSizeBytes) {
-		data = append(data, make([]byte, int(minValidCoverSizeBytes)-len(data))...)
-	}
-	return data
 }

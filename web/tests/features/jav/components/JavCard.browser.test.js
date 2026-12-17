@@ -116,7 +116,7 @@ test(
           const checkbox = ${checkbox};
           const rect = checkbox.getBoundingClientRect();
           const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-          const boxes = [checkbox, ${rating}, card.querySelector('[aria-label="Edit custom tags"]'), card.querySelector('[aria-label="Add to JAV favorite groups"]')].map(el => el.getBoundingClientRect());
+          const boxes = [checkbox, ${rating}, card.querySelector('[aria-label="Edit JAV"]'), card.querySelector('[aria-label="Edit custom tags"]'), card.querySelector('[aria-label="Add to JAV favorite groups"]')].map(el => el.getBoundingClientRect());
           return {x, y, hit: checkbox.contains(document.elementFromPoint(x, y)), overlap: boxes.some((a, i) => boxes.slice(i + 1).some(b => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top))};
         })()`)
       assert.equal(controls.overlap, false, `width=${width}`)
@@ -140,23 +140,54 @@ test(
       assert.equal(await evaluate(`Boolean(document.querySelector('[role="dialog"]'))`), false)
       await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1200, y: 850 })
     }
+    assert.equal(
+      await evaluate(`(() => {
+      const top = document.querySelector('.jav-card .card-hover-scope').getBoundingClientRect().top;
+      return ['Edit JAV', 'Edit custom tags', 'Add to JAV favorite groups'].every(label =>
+        Math.abs(document.querySelector('.jav-card [aria-label="' + label + '"]').getBoundingClientRect().top - top - 8) < 1);
+    })()`),
+      true
+    )
+    const ratingPoint = await evaluate(
+      `(() => { const r = ${rating}.firstElementChild.getBoundingClientRect(); return {x:r.left+r.width/2, y:r.top+r.height/2} })()`
+    )
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...ratingPoint })
+    await waitFor(`document.querySelector('.jav-card-rating-editing')`)
+    assert.equal(
+      await evaluate(
+        `[...document.querySelectorAll('.jav-card-rating-editing .jav-card-cover-action')].every(el => getComputedStyle(el).visibility === 'hidden' && getComputedStyle(el).pointerEvents === 'none')`
+      ),
+      true
+    )
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1200, y: 850 })
+    await waitFor(`!document.querySelector('.jav-card-rating-editing')`)
+    assert.equal(
+      await evaluate(
+        `getComputedStyle(document.querySelector('.jav-card [aria-label="Edit JAV"]')).visibility`
+      ),
+      'visible'
+    )
+    await evaluate(`${rating}.querySelector('input').focus()`)
+    await waitFor(`document.querySelector('.jav-card-rating-editing')`)
+    await evaluate(`document.activeElement.blur()`)
+    await waitFor(`!document.querySelector('.jav-card-rating-editing')`)
     await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-    const mode = `document.querySelector('select[aria-label="Cover display mode"]')`
+    const cardMode = `document.querySelector('[role="radiogroup"][aria-label="Card display mode"] input:checked')`
     const fullRating = `document.querySelector('[role="switch"][aria-label="Show full favorite-rating hearts"]')`
-    await waitFor(mode)
+    await waitFor(cardMode)
     assert.equal(await evaluate(`Boolean(${fullRating})`), false)
     await evaluate(
-      `${mode}.value = 'landscape'; ${mode}.dispatchEvent(new Event('change', {bubbles: true}))`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await waitFor(fullRating)
     assert.equal(await evaluate(`${fullRating}.getAttribute('aria-checked')`), 'true')
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${mode}`)
+    await waitFor(`!${cardMode}`)
     await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-    await waitFor(mode)
-    await waitFor(`!${mode}.matches(':disabled') && ${mode}.value === 'portrait'`)
+    await waitFor(cardMode)
+    await waitFor(`!${cardMode}.matches(':disabled') && ${cardMode}.value === 'portrait'`)
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${mode}`)
+    await waitFor(`!${cardMode}`)
     await evaluate(
       `window.testStore.setState(state => ({config: {...state.config, jav_card_portrait: false}}))`
     )
@@ -262,7 +293,7 @@ test(
     await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
     const frame = `document.querySelector('.jav-card .card-hover-scope')`
     const img = `document.querySelector('.jav-card .card-hover-scope img')`
-    const select = `document.querySelector('select[aria-label="Cover display mode"]')`
+    const cardMode = `document.querySelector('[role="radiogroup"][aria-label="Card display mode"] input:checked')`
     await waitFor(frame)
     await waitFor(`${img}?.naturalWidth === 800`)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectFit`), 'cover')
@@ -277,7 +308,7 @@ test(
     assert.equal(await evaluate(`Boolean(${cropButton})`), false)
     const openSettings = async () => {
       await evaluate(`document.querySelector('button[aria-label="Display"]').click()`)
-      await waitFor(select)
+      await waitFor(cardMode)
     }
     const clickDialogButton = async (text) => {
       await evaluate(
@@ -285,12 +316,12 @@ test(
       )
     }
     await openSettings()
-    assert.equal(await evaluate(`${select}.value`), 'landscape')
+    assert.equal(await evaluate(`${cardMode}.value`), 'landscape')
     await evaluate(
-      `${select}.value = 'portrait'; ${select}.dispatchEvent(new Event('change', {bubbles: true}))`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="portrait"]').click()`
     )
     await clickDialogButton('Save')
-    await waitFor(`!${select} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), true)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectPosition`), '100% 50%')
     const dimensions = await evaluate(`(() => {
@@ -374,30 +405,76 @@ test(
     )
     // Closing without saving keeps portrait mode when the settings are reopened.
     await openSettings()
-    assert.equal(await evaluate(`${select}.value`), 'portrait')
+    assert.equal(await evaluate(`${cardMode}.value`), 'portrait')
     await evaluate(
-      `${select}.value = 'landscape'; ${select}.dispatchEvent(new Event('change', {bubbles: true}))`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`)
-    await waitFor(`!${select}`)
+    await waitFor(`!${cardMode}`)
     await openSettings()
-    await waitFor(`!${select}.matches(':disabled') && ${select}.value === 'portrait'`)
+    await waitFor(`!${cardMode}.matches(':disabled') && ${cardMode}.value === 'portrait'`)
     assert.equal(await evaluate(`getComputedStyle(${img}).objectFit`), 'cover')
     await evaluate(
-      `${select}.value = 'landscape'; ${select}.dispatchEvent(new Event('change', {bubbles: true}))`
+      `${cardMode}.closest('[role="radiogroup"]').querySelector('input[value="landscape"]').click()`
     )
     await clickDialogButton('Save')
-    await waitFor(`!${select} && ${img} && getComputedStyle(${img}).objectFit === 'contain'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'contain'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), false)
     assert.equal(await evaluate(`Boolean(${cropButton})`), false)
     assert.equal(await evaluate(`${frame}.getBoundingClientRect().width`), landscapeWidth)
     await openSettings()
-    assert.equal(await evaluate(`${select}.value`), 'landscape')
+    assert.equal(await evaluate(`${cardMode}.value`), 'landscape')
     await clickDialogButton('Restore defaults')
-    await waitFor(`${select}.value === 'portrait'`)
+    await waitFor(`${cardMode}.value === 'portrait'`)
     await clickDialogButton('Save')
-    await waitFor(`!${select} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
+    await waitFor(`!${cardMode} && ${img} && getComputedStyle(${img}).objectFit === 'cover'`)
     assert.equal(await evaluate('window.testStore.getState().config.jav_card_portrait'), true)
+  }
+)
+
+test(
+  'portrait cards keep date and duration icons visible beside watch progress',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    await waitFor('document.querySelector(".jav-card")')
+    await evaluate(`window.testStore.setState(state => ({
+      config: {...state.config, jav_card_portrait: true},
+      javItems: state.javItems.map(item => ({
+        ...item, release_unix: 1704067200, duration_min: 120, watched_ms: 900000
+      }))
+    }))`)
+    await waitFor(`document.querySelector('.jav-card .watch-time-icons')`)
+    for (const width of [176, 183, 184, 193, 198]) {
+      const layout = await evaluate(`(() => {
+        const card = document.querySelector('.jav-card');
+        card.style.width = '${width}px';
+        const indicator = card.querySelector('.watch-time-icons');
+        const progress = indicator.getBoundingClientRect();
+        const title = indicator.parentElement.previousElementSibling.getBoundingClientRect();
+        const release = card.querySelector('[aria-label="Release date"]');
+        const date = release.querySelector('svg').getBoundingClientRect();
+        const dateText = release.nextElementSibling.getBoundingClientRect();
+        const duration = card.querySelector('[aria-label="Duration"] svg').getBoundingClientRect();
+        const text = card.querySelector('[title="120 min"]').getBoundingClientRect();
+        return {
+          aligned: date.left === title.left && progress.right === title.right,
+          visible: date.width > 0 && duration.width > 0,
+          sameRow: date.top === duration.top && text.top === dateText.top &&
+            duration.top + duration.height / 2 === progress.top + progress.height / 2,
+          spacing: duration.left - dateText.right,
+          gap: progress.left - text.right,
+        };
+      })()`)
+      assert.equal(layout.spacing, 6)
+      assert.ok(
+        layout.aligned && layout.visible && layout.sameRow && layout.gap >= 0,
+        `${width}px: ${JSON.stringify(layout)}`
+      )
+    }
   }
 )
 
@@ -504,10 +581,10 @@ test(
     const cover = `document.querySelector('.jav-card .card-hover-scope')`
     const trigger = `${cover}.querySelector('button')`
     const modal = `document.querySelector('[aria-labelledby="jav-detail-title-1"]')`
-    // Selection stays visible on devices reporting hover:none (including headless Chrome).
+    // Selection and editing stay visible on devices reporting hover:none (including headless Chrome).
     const actions = `${cover}.querySelectorAll('.card-hover-focus-visible:not([role="checkbox"])')`
     const actionsHaveOpacity = (opacity) =>
-      `[...${actions}].every(el => getComputedStyle(el).opacity === '${opacity}')`
+      `[...${actions}].every(el => getComputedStyle(el).opacity === (matchMedia('(hover: none)').matches && el.getAttribute('aria-label') === 'Edit JAV' ? '1' : '${opacity}'))`
     const pressKey = async (key, code, windowsVirtualKeyCode) => {
       await command('Input.dispatchKeyEvent', {
         type: 'keyDown',
@@ -560,6 +637,9 @@ test(
       `${cover}.contains(document.activeElement) && document.activeElement !== ${trigger}`
     )
     await waitFor(actionsHaveOpacity(1))
+    // Leave keyboard rating editing before reaching other cover actions with the pointer.
+    await evaluate(`document.activeElement.blur()`)
+    await waitFor(`!document.querySelector('.jav-card-rating-editing')`)
 
     await evaluate(`window.testStore.setState(state => ({
       javItems: state.javItems.map(item => ({...item, videos: [

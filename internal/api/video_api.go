@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 // for cumulative watch time; legacy play_count sort values are aliases.
 // directory_id selects an enabled library root. subdirectory is a relative directory
 // within that root; it includes all descendants and requires directory_id.
+// tag_ids uses stable video tag IDs with AND semantics and takes precedence over legacy tags.
 func listVideos(c *gin.Context) {
 	directoryIDs, subdirectory, valid := parseVideoDirectoryFilter(c)
 	if !valid {
@@ -40,6 +42,17 @@ func listVideos(c *gin.Context) {
 	limit := queryInt(c, "limit", 100)
 	offset := queryInt(c, "offset", 0)
 	tagFilter := parseTagQuery(c.Query("tags"))
+	tagIDs := parseInt64CSV(c.Query("tag_ids"))
+	if c.Query("tag_ids") != "" {
+		for _, rawID := range strings.Split(c.Query("tag_ids"), ",") {
+			id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
+			if err != nil || id <= 0 {
+				respondLocalizedError(c, http.StatusBadRequest, "标签 ID 无效", "Invalid tag ID")
+				return
+			}
+		}
+		tagFilter = nil
+	}
 	search := strings.TrimSpace(c.Query("search"))
 	sort := strings.TrimSpace(c.Query("sort"))
 	hideJav := queryBool(c, "hide_jav", false)
@@ -54,14 +67,15 @@ func listVideos(c *gin.Context) {
 		seed = &parsed
 	}
 
-	videos, err := dbpkg.Default().ListVideos(c.Request.Context(), limit, offset, tagFilter, search, sort, seed, directoryIDs, dbpkg.VideoFilter{HideJav: hideJav, Subdirectory: subdirectory})
+	filter := dbpkg.VideoFilter{HideJav: hideJav, Subdirectory: subdirectory, TagIDs: tagIDs}
+	videos, err := dbpkg.Default().ListVideos(c.Request.Context(), limit, offset, tagFilter, search, sort, seed, directoryIDs, filter)
 	if err != nil {
 		logging.Error("list videos error: %v", err)
 		respondLocalizedError(c, http.StatusInternalServerError, "加载视频列表失败", "Failed to load videos")
 		return
 	}
 
-	total, err := dbpkg.Default().CountVideos(c.Request.Context(), tagFilter, search, directoryIDs, dbpkg.VideoFilter{HideJav: hideJav, Subdirectory: subdirectory})
+	total, err := dbpkg.Default().CountVideos(c.Request.Context(), tagFilter, search, directoryIDs, filter)
 	if err != nil {
 		logging.Error("count videos error: %v", err)
 		respondLocalizedError(c, http.StatusInternalServerError, "统计视频数量失败", "Failed to count videos")
@@ -147,17 +161,17 @@ type videoJavScrapeSettingsRequest struct {
 }
 
 type videoJavManualScrapeRequest struct {
-	LocationID   int64    `json:"location_id"`
-	Code         string   `json:"code"`
-	Title        string   `json:"title"`
-	Studio       string   `json:"studio"`
-	Series       string   `json:"series"`
-	ReleaseDate  string   `json:"release_date"`
-	DurationMin  *int     `json:"duration_min"`
-	Tags         []string `json:"tags"`
-	Actors       []string `json:"actors"`
-	CoverURL     string   `json:"cover_url"`
-	IsUncensored *bool    `json:"is_uncensored"`
+	LocationID   int64           `json:"location_id"`
+	Code         string          `json:"code"`
+	Title        string          `json:"title"`
+	Studio       string          `json:"studio"`
+	Series       string          `json:"series"`
+	ReleaseDate  string          `json:"release_date"`
+	DurationMin  *int            `json:"duration_min"`
+	Tags         []string        `json:"tags"`
+	Actors       []string        `json:"actors"`
+	CoverURL     string          `json:"cover_url"`
+	IsUncensored json.RawMessage `json:"is_uncensored"`
 }
 
 type videoJavExistingLinkRequest struct {
@@ -220,7 +234,7 @@ func buildPlaybackInfo(video *models.Video, locationID int64, probe *util.Playba
 	if mimeType := directMimeType(probe.Container); mimeType != "" {
 		info.Sources = append(info.Sources, playbackSource{
 			Kind:     "direct",
-			Src:      buildDirectStreamURL(video),
+			Src:      buildDirectStreamURL(video, probe.Container),
 			MimeType: mimeType,
 			Label:    "Direct",
 		})
@@ -381,14 +395,15 @@ func directMimeType(container string) string {
 	}
 }
 
-func buildDirectStreamURL(video *models.Video) string {
+func buildDirectStreamURL(video *models.Video, container string) string {
 	if video == nil {
 		return ""
 	}
 	streamURL := "/videos/" + strconv.FormatInt(video.ID, 10) + "/stream"
 	query := url.Values{
-		"path":     {video.Path},
-		"dir_path": {video.DirectoryRef.Path},
+		"container": {container},
+		"path":      {video.Path},
+		"dir_path":  {video.DirectoryRef.Path},
 	}
 	return streamURL + "?" + query.Encode()
 }
@@ -438,6 +453,10 @@ func serveVideoFile(c *gin.Context, fullPath string) {
 	}
 	if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		logging.Error("disable video stream write deadline error: %v", err)
+	}
+	// The advertised container also applies to Range and HEAD responses.
+	if mimeType := directMimeType(c.Query("container")); mimeType != "" {
+		c.Header("Content-Type", mimeType)
 	}
 	c.File(fullPath)
 }
@@ -993,6 +1012,9 @@ func manualVideoJavScrape(c *gin.Context) {
 		messageZH := "手动刮削信息无效"
 		messageEN := "Invalid manual scrape metadata"
 		switch err.Error() {
+		case "is_uncensored must be true, false or null":
+			messageZH = "有码状态必须为未知、有码或无码"
+			messageEN = "Censor state must be unknown, censored or uncensored"
 		case "code is required":
 			messageZH = "番号不能为空"
 			messageEN = "JAV code is required"
@@ -1011,9 +1033,6 @@ func manualVideoJavScrape(c *gin.Context) {
 		case "duration_min must be non-negative":
 			messageZH = "时长不能为负数"
 			messageEN = "Duration cannot be negative"
-		case "is_uncensored is required":
-			messageZH = "请选择有码状态"
-			messageEN = "Censor state is required"
 		}
 		respondLocalizedError(c, http.StatusBadRequest, messageZH, messageEN)
 		return
@@ -1070,7 +1089,7 @@ func parsePositiveVideoID(c *gin.Context) (int64, bool) {
 }
 
 func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavInfo, error) {
-	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	code := util.NormalizeJavCode(req.Code)
 	if code == "" {
 		return nil, errors.New("code is required")
 	}
@@ -1092,8 +1111,9 @@ func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavI
 	if durationMin < 0 {
 		return nil, errors.New("duration_min must be non-negative")
 	}
-	if req.IsUncensored == nil {
-		return nil, errors.New("is_uncensored is required")
+	var isUncensored *bool
+	if err := json.Unmarshal(req.IsUncensored, &isUncensored); err != nil {
+		return nil, errors.New("is_uncensored must be true, false or null")
 	}
 	info := &scrape.JavInfo{
 		Code:         code,
@@ -1105,7 +1125,7 @@ func manualScrapeRequestToJavInfo(req videoJavManualScrapeRequest) (*scrape.JavI
 		Tags:         normalizeTextList(req.Tags),
 		Actors:       normalizeTextList(req.Actors),
 		CoverURL:     strings.TrimSpace(req.CoverURL),
-		IsUncensored: req.IsUncensored,
+		IsUncensored: isUncensored,
 		Provider:     scrape.ProviderManualScrape,
 	}
 	return info, nil
@@ -1184,7 +1204,7 @@ func normalizeVideoJavScrapeOverride(req videoJavScrapeSettingsRequest) (string,
 }
 
 func normalizeForcedJavScrapeCode(raw string) (string, bool) {
-	code := strings.ToUpper(strings.TrimSpace(raw))
+	code := util.NormalizeJavCode(raw)
 	if code == "" || len(code) > 64 {
 		return "", false
 	}
@@ -1200,13 +1220,25 @@ func normalizeForcedJavScrapeCode(raw string) (string, bool) {
 	return code, true
 }
 
+// DELETE /videos/:id/locations/:location_id optionally accepts retain_location_id.
+// With that guard, a different copy of the same video must still exist before deleting the file.
 func deleteVideoLocation(c *gin.Context) {
 	videoID, locationID, ok := parseVideoLocationParams(c)
 	if !ok {
 		return
 	}
 
-	loc, err := dbpkg.Default().GetActiveVideoLocation(c.Request.Context(), videoID, locationID)
+	var retainID int64
+	if raw, supplied := c.GetQuery("retain_location_id"); supplied {
+		var err error
+		retainID, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || retainID <= 0 || retainID == locationID {
+			respondLocalizedError(c, http.StatusBadRequest, "保留位置 ID 无效", "Invalid retained location ID")
+			return
+		}
+	}
+
+	loc, err := dbpkg.Default().GetVideoLocationForDeletion(c.Request.Context(), videoID, locationID)
 	if err != nil {
 		logging.Error("get video location for delete error: %v", err)
 		respondLocalizedError(c, http.StatusInternalServerError, "读取视频位置失败", "Failed to load video location")
@@ -1228,20 +1260,34 @@ func deleteVideoLocation(c *gin.Context) {
 	}
 	info, err := os.Stat(fullPath)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			respondLocalizedError(c, http.StatusNotFound, "视频文件不存在，无法删除", "The video file does not exist and cannot be deleted")
+		if !errors.Is(err, os.ErrNotExist) {
+			logging.Error("stat video before delete error: %v", err)
+			respondLocalizedError(c, http.StatusInternalServerError, "读取视频文件失败", "Failed to inspect video file")
 			return
 		}
-		logging.Error("stat video before delete error: %v", err)
-		respondLocalizedError(c, http.StatusInternalServerError, "读取视频文件失败", "Failed to inspect video file")
-		return
+		// ENOENT can also mean a disconnected root, rather than a deleted file.
+		if !verifyVideoDeletionRoot(c, loc.DirectoryRef.Path) {
+			return
+		}
 	} else if info.IsDir() {
 		respondLocalizedError(c, http.StatusBadRequest, "目标路径不是文件", "Path is not a file")
 		return
-	} else if err := util.MoveFileToTrash(fullPath); err != nil {
-		logging.Error("delete video file error: %v", err)
-		respondLocalizedError(c, http.StatusInternalServerError, "删除视频文件失败", "Failed to delete video file")
-		return
+	} else {
+		// Recheck immediately before every physical deletion, not just at preview time.
+		if retainID > 0 && !verifyRetainedVideoLocation(c, videoID, retainID, info) {
+			return
+		}
+		if err := util.MoveFileToTrash(fullPath); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if !verifyVideoDeletionRoot(c, loc.DirectoryRef.Path) {
+					return
+				}
+			} else {
+				logging.Error("delete video file error: %v", err)
+				respondLocalizedError(c, http.StatusInternalServerError, "删除视频文件失败", "Failed to delete video file")
+				return
+			}
+		}
 	}
 
 	if err := dbpkg.Default().DeleteVideoLocationsByIDs(c.Request.Context(), []int64{locationID}); err != nil {
@@ -1452,6 +1498,10 @@ func serveThumbnail(c *gin.Context, video *models.Video, wait func(context.Conte
 		return
 	}
 	c.Header("Cache-Control", "no-store")
+	if errors.Is(err, screenshot.ErrThumbnailPending) {
+		respondLocalizedError(c, http.StatusNotFound, "缩略图待后台生成", "Thumbnail is pending background generation")
+		return
+	}
 	if errors.Is(err, screenshot.ErrNoThumbnail) {
 		respondLocalizedError(c, http.StatusNotFound, "视频没有可用的缩略图时间点", "No thumbnail timestamp is available for this video")
 		return

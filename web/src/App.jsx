@@ -79,6 +79,8 @@ export default function App() {
     javSeriesName,
     javPrefix,
     javSoloOnly,
+    javActorCounts,
+    javMovieType,
     javFavoriteRatingEnabled,
     javFavoriteRatingMin,
     javFavoriteRatingMax,
@@ -86,6 +88,7 @@ export default function App() {
     javItems,
     loadJavTags,
     idolProfileFilters,
+    studioMovieType,
     favoriteGroupsByType,
     favoriteGroupsLoadingByType,
     favoriteGroupsErrorByType,
@@ -124,6 +127,8 @@ export default function App() {
       javSeriesName: s.javSeriesName,
       javPrefix: s.javPrefix,
       javSoloOnly: s.javSoloOnly,
+      javActorCounts: s.javActorCounts,
+      javMovieType: s.javMovieType,
       javFavoriteRatingEnabled: s.javFavoriteRatingEnabled,
       javFavoriteRatingMin: s.javFavoriteRatingMin,
       javFavoriteRatingMax: s.javFavoriteRatingMax,
@@ -131,6 +136,7 @@ export default function App() {
       javItems: s.javItems,
       loadJavTags: s.loadJavTags,
       idolProfileFilters: s.idolProfileFilters,
+      studioMovieType: s.studioMovieType,
       favoriteGroupsByType: s.favoriteGroupsByType,
       favoriteGroupsLoadingByType: s.favoriteGroupsLoadingByType,
       favoriteGroupsErrorByType: s.favoriteGroupsErrorByType,
@@ -155,6 +161,8 @@ export default function App() {
 
   const {
     hydrated,
+    migration,
+    retryMigration,
     javDetailId,
     javDetailItem,
     javDetailState,
@@ -181,7 +189,7 @@ export default function App() {
     switchLibraryTab,
     buildVideoUrl,
     buildJavUrl,
-  } = useLibraryRoute({ setJavSearchInput, setSearchInput, configLoaded })
+  } = useLibraryRoute({ configLoaded })
   const { waterfallModes, forceReloadVideos, forceReloadJavByTab, setWaterfallMode } =
     useListDisplay({ configLoaded, hydrated })
 
@@ -197,6 +205,7 @@ export default function App() {
   const {
     handleVideoTagClick,
     applyJavTagFilter,
+    handleApplyJavTags,
     displayJavTagOptions,
     javIdolFilterOptions,
     searchHref,
@@ -471,6 +480,10 @@ export default function App() {
     showError: showCenterToast,
   })
 
+  // The background view stays mounted while its studio detail is open.
+  const resetStudioDetailFilters =
+    isJavMode && ['idol', 'studio', 'series'].includes(javTab) && !javDetailId
+
   const javCardActions = {
     onPlay: handleJavPlay,
     onPlayOnline: handleJavOnlinePlay,
@@ -503,6 +516,28 @@ export default function App() {
   }
 
   const [similarIncludeLocal, setSimilarIncludeLocal] = useSimilarIncludeLocal()
+  if (migration)
+    return (
+      <main className="page-main p-6" aria-busy={!migration.error}>
+        {migration.error ? (
+          <div role="alert">
+            <p>
+              {zh('恢复固定条件失败，请重试。', 'Could not restore pinned filters. Please retry.')}{' '}
+              {migration.error}
+            </p>
+            <button
+              type="button"
+              className="mt-3 rounded border px-3 py-1"
+              onClick={retryMigration}
+            >
+              {zh('重试', 'Retry')}
+            </button>
+          </div>
+        ) : (
+          <p role="status">{zh('正在恢复固定条件…', 'Restoring pinned filters…')}</p>
+        )}
+      </main>
+    )
 
   return (
     <div className="app-shell min-h-screen">
@@ -512,6 +547,7 @@ export default function App() {
           buildJavUrl({
             page: 1,
             tab: 'list',
+            reset: true,
             search: '',
             idolIds: [],
             tagIds: [],
@@ -520,6 +556,8 @@ export default function App() {
             seriesId: null,
             prefix: item?.prefix || '',
             soloOnly: false,
+            actorCounts: [],
+            movieType: '',
             favoriteRatingEnabled: false,
             favoriteGroupId: null,
             random: false,
@@ -535,12 +573,13 @@ export default function App() {
         onOpenGlobalSettings={() => setGlobalSettingsOpen(true)}
         onOpenDisplaySettings={openDisplaySettings}
         onOpenJavTagModal={handleOpenJavTagModal}
-        onJavPrefixClick={handleSelectJavPrefix}
+        onJavPrefixClick={(prefix) => handleSelectJavPrefix(prefix, { reset: true })}
         onSelectTab={handleSelectSideTab}
         showDirectorySetupHint={showDirectorySetupHint}
       />
       <TopBar
         onOpenVideoTags={handleOpenTagModal}
+        onApplyJavTags={handleApplyJavTags}
         buildFavoriteGroupUrl={(groupId) => {
           const parsedGroupId = Number(groupId)
           const targetGroupId =
@@ -569,6 +608,8 @@ export default function App() {
             seriesName: '',
             prefix: '',
             soloOnly: false,
+            actorCounts: [],
+            movieType: javTab === 'studio' ? studioMovieType : '',
             favoriteRatingEnabled: false,
             idolProfileFilters: createDefaultIdolProfileFilters(),
             favoriteGroupId: targetGroupId,
@@ -585,6 +626,12 @@ export default function App() {
         favoriteRatingMin={javFavoriteRatingMin}
         favoriteRatingMax={javFavoriteRatingMax}
         idolProfileFilters={idolProfileFilters}
+        studioMovieType={studioMovieType}
+        onStudioMovieTypeChange={(value) => {
+          if (value === studioMovieType) return
+          saveScrollBeforeUrlStateChange()
+          useStore.getState().updateQuery({ studioMovieType: value, studioPage: 1 })
+        }}
         filterItems={activeFilterItems}
         hasActiveControlFilter={
           isJavMode &&
@@ -653,7 +700,7 @@ export default function App() {
         selectedFavoriteGroupId={activeSelectedFavoriteGroupId}
       />
 
-      <main className="page-main w-full pb-6 pt-0">
+      <main className={`page-main w-full pt-0 ${isJavMode && javTab === 'list' ? 'pb-0' : 'pb-6'}`}>
         <StudioDetailNavigationContext.Provider value={openStudioDetail}>
           <JavDetailNavigationContext.Provider value={openJavDetail}>
             {activeError && (
@@ -743,11 +790,23 @@ export default function App() {
           initialState={studioDetailState}
           onStateChange={saveStudioDetailState}
           onClose={closeStudioDetail}
-          onSelectStudio={(studio) => navigateFromStudioDetail(() => handleSelectStudio(studio))}
-          onSelectSeries={(series) => navigateFromStudioDetail(() => handleSelectSeries(series))}
-          onSelectPrefix={(prefix) => navigateFromStudioDetail(() => handleSelectJavPrefix(prefix))}
+          onSelectStudio={(studio) =>
+            navigateFromStudioDetail(() =>
+              handleSelectStudio(studio, { reset: resetStudioDetailFilters })
+            )
+          }
+          onSelectSeries={(series) =>
+            navigateFromStudioDetail(() =>
+              handleSelectSeries(series, { reset: resetStudioDetailFilters })
+            )
+          }
+          onSelectPrefix={(prefix) =>
+            navigateFromStudioDetail(() =>
+              handleSelectJavPrefix(prefix, { reset: resetStudioDetailFilters })
+            )
+          }
           onOpenSeriesFavorites={(series) => handleOpenFavoriteModal('series', series)}
-          buildJavUrl={buildJavUrl}
+          buildJavUrl={(options) => buildJavUrl({ ...options, reset: resetStudioDetailFilters })}
         />
       ) : null}
 
@@ -772,6 +831,8 @@ export default function App() {
         seriesName={javSeriesName}
         prefix={javPrefix}
         soloOnly={javSoloOnly}
+        actorCounts={javActorCounts}
+        movieType={javMovieType}
         preferChineseName={configFlag(config?.jav_idol_prefer_chinese_name)}
         showSimplifiedTags={configFlag(config?.jav_tag_show_simplified)}
         favoriteGroupId={javFavoriteGroupId}
@@ -1034,7 +1095,7 @@ export default function App() {
         open={javTagModalOpen}
         onClose={() => setJavTagModalOpen(false)}
         displayJavTagOptions={displayJavTagOptions}
-        applyJavTagFilter={applyJavTagFilter}
+        applyJavTagFilter={(ids) => applyJavTagFilter(ids, { reset: true })}
       />
       <GlobalSettings
         onToast={showToast}

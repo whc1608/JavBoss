@@ -9,8 +9,8 @@ import { JavDetailNavigationContext } from '@/navigation/javDetailNavigation'
 import { zh } from '@/utils/i18n'
 import { getJavDisplayTitle } from '@/utils/jav'
 import { normalizeJavTitleMaxRows } from '@/features/jav/presentation'
+import { buildExternalLinks } from '@/features/jav/externalLinks'
 import { openJavDBWithAssist } from '@/utils/javdb'
-import { updateJavItem } from '@/features/jav/api'
 import { useStore } from '@/store'
 import { getErrorMessage } from '@/utils/errors'
 import { isUserJavTag } from '@/constants/jav'
@@ -36,6 +36,7 @@ export default function useJavItemActions({
   onSeriesClick,
   onTagClick,
   onOpenFile,
+  hideActions = false,
   openFileLabel,
   onOpenScreenshots,
   onOpenVideoManager,
@@ -64,7 +65,6 @@ export default function useJavItemActions({
   hideSeries = false,
   hideIdols = false,
   hideTags = false,
-  hideActions = false,
   showFullFavoriteRating = false,
 }) {
   const primaryVideo = useMemo(() => (item?.videos || [])[0], [item])
@@ -109,8 +109,7 @@ export default function useJavItemActions({
     Boolean(video?.path && (video?.directory?.path || video?.directory_path))
   )
   const canOpen = openableVideos.length > 0
-  const encodedCode = code ? encodeURIComponent(code) : ''
-  const javdbSearchURL = encodedCode ? `https://javdb.com/search?q=${encodedCode}&f=all` : ''
+  const externalLinkConfig = useStore((state) => state.config?.jav_external_links)
   const favoriteCount = Number(item?.favorite_count) || 0
   const itemFavoriteRating = Number(item?.favorite_rating) || 0
   const [favoriteRating, setFavoriteRating] = useState(itemFavoriteRating)
@@ -134,76 +133,28 @@ export default function useJavItemActions({
   }, [item?.id, itemFavoriteRating])
 
   const handleExternalLinkClick = (event, site) => {
-    if (site.onClick) {
-      site.onClick(event)
-      return
-    }
     event.stopPropagation()
+    site.onClick?.(event)
   }
 
-  const handleOpenJavDB = (event) => {
-    event.preventDefault()
-    event.stopPropagation()
-    openJavDBWithAssist(javdbSearchURL, { target: 'movie', code })
-  }
-
-  const externalLinks = encodedCode
-    ? item?.is_uncensored === true
-      ? [
-          {
-            key: 'javbus',
-            name: 'JavBus',
-            href: `https://www.javbus.com/${encodedCode}`,
-            icon: '/ico/javbus.ico',
-          },
-          {
-            key: 'javdb',
-            name: 'JavDB',
-            href: javdbSearchURL,
-            icon: '/ico/javdb.png',
-            onClick: handleOpenJavDB,
-          },
-          {
-            key: 'avsox',
-            name: 'AVSOX',
-            href: `/jav/avsox-redirect?code=${encodedCode}`,
-            icon: '/ico/avsox.ico',
-          },
-        ]
-      : [
-          {
-            key: 'javlibrary',
-            name: 'JavLibrary',
-            href: `https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=${encodedCode}`,
-            icon: '/ico/javlibrary.ico',
-          },
-          {
-            key: 'javbus',
-            name: 'JavBus',
-            href: `https://www.javbus.com/${encodedCode}`,
-            icon: '/ico/javbus.ico',
-          },
-          {
-            key: 'javdb',
-            name: 'JavDB',
-            href: javdbSearchURL,
-            icon: '/ico/javdb.png',
-            onClick: handleOpenJavDB,
-          },
-          {
-            key: 'javmenu',
-            name: 'JavMenu',
-            href: `https://javmenu.com/${encodedCode}`,
-            icon: '/ico/javmenu.png',
-          },
-          {
-            key: 'missav',
-            name: 'MissAV',
-            href: `https://missav.ws/${encodedCode}`,
-            icon: '/ico/missav.ico',
-          },
-        ]
-    : []
+  const externalLinks = buildExternalLinks(externalLinkConfig, item).map((site) => ({
+    ...site,
+    onClick:
+      site.builtin === 'javdb'
+        ? (event) => {
+            if (
+              event.button !== 0 ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey ||
+              event.altKey
+            )
+              return
+            event.preventDefault()
+            openJavDBWithAssist(site.href, { target: 'movie', code }, { useAppURL: true })
+          }
+        : undefined,
+  }))
 
   const handleOpenFile = (event) => {
     event.stopPropagation()
@@ -271,11 +222,10 @@ export default function useJavItemActions({
     setFavoriteRatingSaving(true)
     setFavoriteRatingError('')
     try {
-      const updated = await updateJavItem(javID, { favorite_rating: nextRating })
+      const updated = await useStore.getState().saveJavItem(javID, { favorite_rating: nextRating })
       detailView?.onItemUpdated?.(updated)
       const savedRating = Number(updated?.favorite_rating) || nextRating
       setFavoriteRating(savedRating)
-      useStore.getState().patchJavItem(updated)
     } catch (error) {
       const message = getErrorMessage(error)
       setFavoriteRating(previousRating)
@@ -287,14 +237,11 @@ export default function useJavItemActions({
   }
 
   const handleEditorSaved = (updated, coverUpdated) => {
+    setEditorOpen(false)
     detailView?.onItemUpdated?.(updated)
-    if (updated?.id) {
-      useStore.getState().patchJavItem(updated)
-    }
     if (coverUpdated) {
       setCoverVersion(Date.now())
     }
-    setEditorOpen(false)
   }
 
   const handleEditorDeleted = (id, videoIds) => {
@@ -305,9 +252,6 @@ export default function useJavItemActions({
 
   const handleCustomTagsSaved = (updated) => {
     detailView?.onItemUpdated?.(updated)
-    if (updated?.id) {
-      useStore.getState().patchJavItem(updated)
-    }
     setCustomTagEditorOpen(false)
   }
 
@@ -373,6 +317,9 @@ export default function useJavItemActions({
         seriesId: null,
         seriesName: '',
         prefix: '',
+        soloOnly: false,
+        actorCounts: [],
+        movieType: '',
         favoriteRatingEnabled: false,
         random: false,
         tempSort: '',
@@ -395,6 +342,9 @@ export default function useJavItemActions({
         seriesId: null,
         seriesName: '',
         prefix: '',
+        soloOnly: false,
+        actorCounts: [],
+        movieType: '',
         favoriteRatingEnabled: false,
         random: false,
         tempSort: '',
@@ -417,6 +367,9 @@ export default function useJavItemActions({
         seriesId: id,
         seriesName: getSeriesDisplayName(series, translateSeries),
         prefix: '',
+        soloOnly: false,
+        actorCounts: [],
+        movieType: '',
         favoriteRatingEnabled: false,
         random: false,
         tempSort: '',
@@ -439,6 +392,9 @@ export default function useJavItemActions({
         seriesId: null,
         seriesName: '',
         prefix: '',
+        soloOnly: false,
+        actorCounts: [],
+        movieType: '',
         favoriteRatingEnabled: false,
         random: false,
         tempSort: '',

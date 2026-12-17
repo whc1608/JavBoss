@@ -1,3 +1,4 @@
+import { fetchLibraryMutation } from '@/query/libraryInvalidation'
 import { apiFetch, apiError, jsonHeaders } from '@/api/client'
 import { zh } from '@/utils/i18n'
 
@@ -15,11 +16,16 @@ export async function fetchDirectories() {
   return res.json()
 }
 
-export async function createDirectory({ path }) {
-  const res = await apiFetch('/directories', {
+export async function createDirectory({
+  path,
+  cloud_scan_mode = false,
+  auto_scan_enabled,
+  auto_scan_interval_minutes,
+}) {
+  const res = await fetchLibraryMutation('/directories', {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ path }),
+    body: JSON.stringify({ path, cloud_scan_mode, auto_scan_enabled, auto_scan_interval_minutes }),
   })
   if (!res.ok) {
     throw await apiError(res)
@@ -40,11 +46,17 @@ export async function browseDirectories(path = '', { showHidden = false, signal 
 }
 
 export async function updateDirectory(id, payload) {
-  const res = await apiFetch(`/directories/${id}`, {
-    method: 'PATCH',
-    headers: jsonHeaders,
-    body: JSON.stringify(payload),
-  })
+  const res = await fetchLibraryMutation(
+    `/directories/${id}`,
+    {
+      method: 'PATCH',
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    },
+    ['enabled', 'is_delete', 'path'].some((key) =>
+      Object.prototype.hasOwnProperty.call(payload || {}, key)
+    )
+  )
   if (!res.ok) {
     throw await apiError(res)
   }
@@ -90,6 +102,12 @@ export async function scanDirectory(id) {
   return res.json()
 }
 
+export async function stopDirectoryScan(id) {
+  const res = await apiFetch(`/directories/${id}/scan/stop`, { method: 'POST' })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
 export async function previewDirectoryCleanup(id, options) {
   const res = await apiFetch(`/directories/${id}/cleanup/preview`, {
     method: 'POST',
@@ -106,6 +124,12 @@ export async function cleanDirectoryFiles(id, rootPath, files) {
     headers: jsonHeaders,
     body: JSON.stringify({ root_path: rootPath, files }),
   })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
+export async function fetchDirectoryDuplicates(id, { signal } = {}) {
+  const res = await apiFetch(`/directories/${id}/duplicates`, { cache: 'no-store', signal })
   if (!res.ok) throw await apiError(res)
   return res.json()
 }

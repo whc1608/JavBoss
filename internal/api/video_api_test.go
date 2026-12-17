@@ -424,7 +424,6 @@ func TestIsScreenshotImageName(t *testing.T) {
 }
 
 func TestManualScrapeRequestToJavInfo(t *testing.T) {
-	uncensored := true
 	duration := 170
 
 	info, err := manualScrapeRequestToJavInfo(videoJavManualScrapeRequest{
@@ -437,7 +436,7 @@ func TestManualScrapeRequestToJavInfo(t *testing.T) {
 		Tags:         []string{"美少女", "美少女", "", "接吻"},
 		Actors:       []string{"岬ななみ", "岬ななみ"},
 		CoverURL:     " https://example.test/cover.jpg ",
-		IsUncensored: &uncensored,
+		IsUncensored: json.RawMessage("true"),
 	})
 	if err != nil {
 		t.Fatalf("manualScrapeRequestToJavInfo() error = %v", err)
@@ -473,16 +472,28 @@ func TestManualScrapeRequestToJavInfo(t *testing.T) {
 	}
 }
 
+func TestManualScrapeRequestAllowsUnknownCensorState(t *testing.T) {
+	duration := 120
+	info, err := manualScrapeRequestToJavInfo(videoJavManualScrapeRequest{
+		Code: "ABC-001", Title: "Title", ReleaseDate: "2024-03-05", DurationMin: &duration, IsUncensored: json.RawMessage("null"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.IsUncensored != nil {
+		t.Fatalf("expected unknown censor state, got %v", *info.IsUncensored)
+	}
+}
+
 func TestManualScrapeRequestToJavInfoRequiresCoreMetadata(t *testing.T) {
 	duration := 120
-	uncensored := false
 	validRequest := func() videoJavManualScrapeRequest {
 		return videoJavManualScrapeRequest{
 			Code:         "IPX-228",
 			Title:        "Title",
 			ReleaseDate:  "2018-11-13",
 			DurationMin:  &duration,
-			IsUncensored: &uncensored,
+			IsUncensored: json.RawMessage("false"),
 		}
 	}
 	tests := []struct {
@@ -490,6 +501,16 @@ func TestManualScrapeRequestToJavInfoRequiresCoreMetadata(t *testing.T) {
 		mutate  func(*videoJavManualScrapeRequest)
 		wantErr string
 	}{
+		{
+			name:    "missing censor state",
+			mutate:  func(req *videoJavManualScrapeRequest) { req.IsUncensored = nil },
+			wantErr: "is_uncensored must be true, false or null",
+		},
+		{
+			name:    "invalid censor state",
+			mutate:  func(req *videoJavManualScrapeRequest) { req.IsUncensored = json.RawMessage(`"false"`) },
+			wantErr: "is_uncensored must be true, false or null",
+		},
 		{
 			name: "missing title",
 			mutate: func(req *videoJavManualScrapeRequest) {
@@ -510,13 +531,6 @@ func TestManualScrapeRequestToJavInfoRequiresCoreMetadata(t *testing.T) {
 				req.DurationMin = nil
 			},
 			wantErr: "duration_min is required",
-		},
-		{
-			name: "missing censor state",
-			mutate: func(req *videoJavManualScrapeRequest) {
-				req.IsUncensored = nil
-			},
-			wantErr: "is_uncensored is required",
 		},
 	}
 
@@ -553,7 +567,7 @@ func TestPlaybackInfoAdvertisesNativeCandidates(t *testing.T) {
 				t.Fatalf("unexpected playback metadata: %+v", info)
 			}
 			if tt.mime != "" {
-				if len(info.Sources) != 2 || info.Sources[0].Kind != "direct" || info.Sources[0].MimeType != tt.mime || info.Sources[0].Src != "/videos/42/stream?dir_path=%2Fmedia&path=sample.mp4" {
+				if len(info.Sources) != 2 || info.Sources[0].Kind != "direct" || info.Sources[0].MimeType != tt.mime || info.Sources[0].Src != "/videos/42/stream?container="+tt.container+"&dir_path=%2Fmedia&path=sample.mp4" {
 					t.Fatalf("missing native playback candidate: %+v", info.Sources)
 				}
 			} else if len(info.Sources) != 1 {
@@ -728,6 +742,88 @@ func TestSystemPlaylistResolvesSelectedLocationsBeforeOpening(t *testing.T) {
 				}
 			} else if opened != nil {
 				t.Fatalf("invalid playlist opened: %v", opened)
+			}
+		})
+	}
+}
+
+func TestDeleteVideoLocationMissingFiles(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "missing-files.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if conn, err := database.DB(); err == nil {
+			_ = conn.Close()
+		}
+	})
+	dir := models.Directory{Path: t.TempDir()}
+	if err := database.Create(&dir).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir.Path, "folder"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir.Path, "keep.mp4"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.DELETE("/videos/:id/locations/:location_id", deleteVideoLocation)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		status int
+	}{
+		{"missing file", "gone.mp4", http.StatusOK},
+		{"missing subdirectory", "gone/video.mp4", http.StatusOK},
+		{"directory instead of file", "folder", http.StatusBadRequest},
+		{"invalid path", "../outside.mp4", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			video := models.Video{Fingerprint: tc.name}
+			if err := database.Create(&video).Error; err != nil {
+				t.Fatal(err)
+			}
+			loc := models.VideoLocation{VideoID: video.ID, DirectoryID: dir.ID, RelativePath: tc.path}
+			if err := database.Create(&loc).Error; err != nil {
+				t.Fatal(err)
+			}
+			// Another location and the shared video metadata must survive cleanup.
+			keep := models.VideoLocation{VideoID: video.ID, DirectoryID: dir.ID, RelativePath: "keep.mp4"}
+			if err := database.Create(&keep).Error; err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { database.Delete(&keep) })
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest(http.MethodDelete, "/videos/"+strconv.FormatInt(video.ID, 10)+"/locations/"+strconv.FormatInt(loc.ID, 10), nil))
+			if response.Code != tc.status {
+				t.Fatalf("status=%d body=%s", response.Code, response.Body)
+			}
+			if tc.status == http.StatusOK && response.Body.String() != `{"status":"ok"}` {
+				t.Fatalf("unexpected response: %s", response.Body)
+			}
+			var count int64
+			if err := database.Model(&models.VideoLocation{}).Where("id = ?", loc.ID).Count(&count).Error; err != nil {
+				t.Fatal(err)
+			}
+			want := int64(1)
+			if tc.status == http.StatusOK {
+				want = 0
+			}
+			if count != want {
+				t.Fatalf("location count=%d want=%d", count, want)
+			}
+			if err := database.First(&video, video.ID).Error; err != nil {
+				t.Fatalf("metadata removed: %v", err)
+			}
+			if err := database.First(&keep, keep.ID).Error; err != nil {
+				t.Fatalf("other location removed: %v", err)
+			}
+			if data, err := os.ReadFile(filepath.Join(dir.Path, "keep.mp4")); err != nil || string(data) != "keep" {
+				t.Fatalf("other file affected: %q %v", data, err)
 			}
 		})
 	}

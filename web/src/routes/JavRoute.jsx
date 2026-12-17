@@ -30,6 +30,8 @@ export default function JavRoute({
     javSeriesId,
     javPrefix,
     javSoloOnly,
+    javActorCounts,
+    javMovieType,
     javFavoriteRatingEnabled,
     javFavoriteGroupId,
     javSort,
@@ -95,6 +97,8 @@ export default function JavRoute({
       javSeriesId: state.javSeriesId,
       javPrefix: state.javPrefix,
       javSoloOnly: state.javSoloOnly,
+      javActorCounts: state.javActorCounts,
+      javMovieType: state.javMovieType,
       javFavoriteRatingEnabled: state.javFavoriteRatingEnabled,
       javFavoriteGroupId: state.javFavoriteGroupId,
       javSort: state.javSort,
@@ -167,6 +171,8 @@ export default function JavRoute({
     javSeriesId,
     javPrefix,
     javSoloOnly,
+    javActorCounts,
+    javMovieType,
     javFavoriteRatingEnabled,
     javFavoriteGroupId,
     javSort,
@@ -234,7 +240,7 @@ export default function JavRoute({
     <JavTabs
       tab={javTab}
       buildJavUrl={buildJavUrl}
-      onSelectStudio={handleSelectStudio}
+      onSelectStudio={(studio) => handleSelectStudio(studio, { reset: true })}
       idol={{
         page: idolPage,
         lastPage: idolLastPage,
@@ -252,7 +258,7 @@ export default function JavRoute({
         onLast: () => setIdolPage(idolLastPage),
         items: idolItems,
         config,
-        onSelectIdol: handleSelectIdol,
+        onSelectIdol: (idol) => handleSelectIdol(idol, { reset: true }),
         onOpenFavorites: handleOpenIdolFavoriteModal,
         onMerged: () => {
           loadJavIdols({ force: true })
@@ -277,9 +283,9 @@ export default function JavRoute({
         onNext: () => studioHasNext && setStudioPage(studioPage + 1),
         onLast: () => setStudioPage(studioLastPage),
         items: studioItems,
-        onSelectStudio: handleSelectStudio,
-        onSelectSeries: handleSelectSeries,
-        onSelectPrefix: handleSelectJavPrefix,
+        onSelectStudio: (studio) => handleSelectStudio(studio, { reset: true }),
+        onSelectSeries: (series) => handleSelectSeries(series, { reset: true }),
+        onSelectPrefix: (prefix) => handleSelectJavPrefix(prefix, { reset: true }),
         onOpenFavorites: (studio) => handleOpenFavoriteModal('studio', studio),
         onOpenSeriesFavorites: (series) => handleOpenFavoriteModal('series', series),
         onMerged: () => {
@@ -306,7 +312,7 @@ export default function JavRoute({
         onNext: () => seriesHasNext && setSeriesPage(seriesPage + 1),
         onLast: () => setSeriesPage(seriesLastPage),
         items: seriesItems,
-        onSelectSeries: handleSelectSeries,
+        onSelectSeries: (series) => handleSelectSeries(series, { reset: true }),
         onOpenFavorites: (series) => handleOpenFavoriteModal('series', series),
         waterfallMode: waterfallModes.series,
         onWaterfallModeChange: (enabled) => setWaterfallMode('series', enabled),

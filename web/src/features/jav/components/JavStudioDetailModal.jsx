@@ -8,6 +8,7 @@ import { fetchJavStudioPreview } from '@/features/jav/api'
 import AppModal from '@/shared/ui/AppModal'
 import { SeriesCard } from '@/features/jav/components/JavSeriesView'
 import { getErrorMessage } from '@/utils/errors'
+import UncensoredBadge from '@/features/jav/components/UncensoredBadge'
 import { getStudioCodePrefixes, getStudioSeries } from '@/utils/javStudio'
 import { zh } from '@/utils/i18n'
 import useDocumentTitle from '@/shared/hooks/useDocumentTitle'
@@ -108,6 +109,8 @@ export default function JavStudioDetailModal({
     tempSort: '',
     random: false,
     soloOnly: false,
+    actorCounts: [],
+    movieType: '',
   }
   const href = buildJavUrl({
     ...searchOptions,
@@ -166,6 +169,7 @@ export default function JavStudioDetailModal({
             >
               {name}
             </a>
+            {item?.uncensored_count > 0 ? <UncensoredBadge /> : null}
             {showWorkCount ? (
               <span className="shrink-0 text-xs text-gray-500 dark:text-ui-faint">
                 {zh(`作品 ${workCount}`, `${workCount} works`)}

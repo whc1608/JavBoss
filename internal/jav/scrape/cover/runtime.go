@@ -3,29 +3,16 @@ package cover
 import (
 	"context"
 	"sync/atomic"
-	"time"
 )
 
 var active atomic.Pointer[queue]
 
 // Start configures and starts cover downloads. Call once before starting consumers.
 // An empty directory disables background downloads.
-func Start(ctx context.Context, coverDir string) {
-	q := newQueue(coverDir)
+func Start(ctx context.Context, coverDir string, lookupMetadata metadataLookup) {
+	q := newQueue(coverDir, lookupMetadata)
 	active.Store(q)
 	q.Start(ctx)
-	if q == nil {
-		return
-	}
-	// Refresh legacy low-resolution covers once the server is serving traffic.
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(15 * time.Second):
-		}
-		q.refreshLowQualityCovers(ctx)
-	}()
 }
 
 // Enqueue schedules a cover download, or does nothing when downloads are disabled.

@@ -84,22 +84,26 @@ test("stored entity assistance starts with a clean code search URL", () => {
   assert.equal(result.hash, "");
 });
 
-test("stored assist state resolves the unique exact movie without a marker", () => {
+test("stored assist state resolves the unique exact movie with or without f=all", () => {
   const document = movieSearchDocument([
     movieResult("IPX-228", "/v/kKdRm"),
     movieResult("IPX-128", "/v/zKmWJ"),
   ]);
-  const sourceURL = "https://javdb.com/search?q=ipx-228&f=all";
   const request = {
     target: "series",
     code: "IPX-228",
     name: "中年オヤジ",
   };
 
-  assert.equal(
-    parser.findAssistedNavigationURL(document, sourceURL, request),
-    "https://javdb.com/v/kKdRm",
-  );
+  for (const sourceURL of [
+    "https://javdb.com/search?q=ipx-228&f=all",
+    "https://javdb.com/search?q=IPX-228",
+  ]) {
+    assert.equal(
+      parser.findAssistedNavigationURL(document, sourceURL, request),
+      "https://javdb.com/v/kKdRm",
+    );
+  }
 });
 
 test("code search leaves ambiguous exact movie results visible", () => {
@@ -228,6 +232,35 @@ test("legacy JavBoss URL fragments are ignored", () => {
   );
 });
 
+test("Yny69D only imports actor-female links alongside unmarked actors", () => {
+  const actress = detailLink("水卜さくら", "/actors/0edE");
+  actress.classList = { contains: (name) => name === "actor-female" };
+  const unmarked = detailLink("阿部智広", "/actors/8VNbd");
+  actress.nextElementSibling = unmarked;
+  const actors = [actress, unmarked];
+  const document = detailDocument([
+    {
+      querySelector: (selector) =>
+        selector === "strong"
+          ? { textContent: "番號:" }
+          : { textContent: "MIDV-391" },
+    },
+    {
+      querySelector: () => ({ textContent: "演員:" }),
+      querySelectorAll: (selector) =>
+        selector === '.value a[href^="/actors/"]' ? actors : [],
+    },
+  ]);
+  document.querySelector = (selector) =>
+    selector === ".video-detail .origin-title" ? { textContent: "Title" } : null;
+
+  const parseActors = () =>
+    parser.parse(document, "https://javdb.com/v/Yny69D").actors;
+  assert.deepEqual(parseActors(), ["水卜さくら"]);
+  actors.shift();
+  assert.deepEqual(parseActors(), []);
+});
+
 test("parse maps the JavDB detail fields used by the supplied sample", () => {
   const node = (textContent, attributes = {}, children = new Map()) => ({
     textContent,
@@ -276,6 +309,7 @@ test("parse maps the JavDB detail fields used by the supplied sample", () => {
     ]),
     block("演員:", "白花まなみ", [
       { text: "白花まなみ", href: "/actors/76Wdb", gender: "female" },
+      { text: "純文字女優", href: "/actors/text-female", symbolText: "♀" },
       { text: "藍井優太", href: "/actors/Ddd8", gender: "male" },
       { text: "松山伸也", href: "/actors/YnEYz", gender: "male" },
       { text: "純文字男優", href: "/actors/text-male", symbolText: "♂" },
@@ -323,7 +357,7 @@ test("parse maps the JavDB detail fields used by the supplied sample", () => {
     release_date: "2026-08-22",
     duration_min: 51,
     tags: ["素人", "白虎"],
-    actors: ["白花まなみ"],
+    actors: ["白花まなみ", "純文字女優"],
     cover_url: "https://c0.jdbstatic.com/covers/r3/r37E2D.jpg",
     is_uncensored: true,
     source_name: "JavDB",

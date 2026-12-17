@@ -66,4 +66,10 @@ type Directory struct {
 	AutoScanEnabled         bool                 `json:"auto_scan_enabled" gorm:"not null;default:true"`
 	AutoScanIntervalMinutes int                  `json:"auto_scan_interval_minutes" gorm:"not null;default:1"`
 	Enabled                 bool                 `json:"enabled" gorm:"not null;default:true"`
+	CloudScanMode           bool                 `json:"cloud_scan_mode" gorm:"not null;default:false"`
+	LastScanID              int64                `json:"-"`
+	ScrapeStatus            string               `json:"-"`
+	ScrapeStarted           int64                `json:"-"`
+	ScrapeFinished          int64                `json:"-"`
+	ScrapeError             string               `json:"-"`
 }

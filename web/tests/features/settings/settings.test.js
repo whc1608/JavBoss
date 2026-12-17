@@ -42,7 +42,7 @@ test('saving video settings persists normalized values and clamps the current pa
     'features/settings/actions.js',
     'store.js',
   ])
-  useStore.setState({ page: 9, total: 100, pageSize: 25, randomMode: true, randomSeed: 7 })
+  useStore.setState({ page: 9, total: 100, pageSize: 25, randomMode: false, randomSeed: null })
   let payload
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     payload = JSON.parse(init.body)
@@ -70,6 +70,12 @@ test('saving video settings persists normalized values and clamps the current pa
   assert.equal(useStore.getState().randomMode, false)
   assert.equal(useStore.getState().randomSeed, null)
   assert.deepEqual(changes, [['video', true]])
+  // Random queries have no page or temporary sort; saving settings exits random mode.
+  useStore.getState().updateQuery({ randomSeed: 7 })
+  await actions.saveVideoSettings(draft, () => {})
+  assert.equal(useStore.getState().randomMode, false)
+  assert.equal(useStore.getState().randomSeed, null)
+  assert.equal(useStore.getState().page, 1)
 })
 
 test('a failed settings save leaves configuration and list state unchanged', async (t) => {
@@ -278,7 +284,7 @@ test('saving one display tab only persists its fields and updates its list state
     'features/settings/actions.js',
     'store.js',
   ])
-  const tabs = ['jav', 'idol', 'studio', 'series', 'tag']
+  const tabs = ['jav', 'idol', 'studio', 'series', 'general']
   let payload
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
     payload = JSON.parse(init.body)
@@ -287,7 +293,7 @@ test('saving one display tab only persists its fields and updates its list state
   for (const tab of tabs) {
     useStore.setState({
       javTempSort: 'watched',
-      idolTempSort: 'name',
+      idolTempSort: 'height',
       javRandomMode: true,
       javRandomSeed: 7,
     })
@@ -303,6 +309,7 @@ test('saving one display tab only persists its fields and updates its list state
       studioWaterfallDefaultInput: true,
       seriesWaterfallDefaultInput: true,
       javTagShowSimplifiedInput: true,
+      javIdolPreferChineseNameInput: true,
     }
     const changes = []
     await actions.saveJavSettings(draft, (...args) => changes.push(args), tab)
@@ -316,16 +323,20 @@ test('saving one display tab only persists its fields and updates its list state
     }
     assert.equal(
       Object.keys(payload).length,
-      { jav: 17, idol: 4, studio: 2, series: 2, tag: 1 }[tab]
+      { jav: 16, idol: 3, studio: 2, series: 2, general: 2 }[tab]
     )
-    assert.deepEqual(changes, tab === 'tag' ? [] : [[tab, true]])
+    assert.deepEqual(changes, tab === 'general' ? [] : [[tab, true]])
     if (tab !== 'jav') {
-      assert.equal(after.javTempSort, 'watched')
+      assert.equal(after.javTempSort, before.javTempSort)
       assert.equal(after.javRandomMode, true)
       assert.equal(after.javRandomSeed, 7)
     }
-    if (tab !== 'idol') assert.equal(after.idolTempSort, 'name')
-    if (tab === 'tag') assert.equal(payload.jav_tag_show_simplified, true)
+    if (tab !== 'idol') assert.equal(after.idolTempSort, 'height')
+    if (tab === 'general')
+      assert.deepEqual(payload, {
+        jav_tag_show_simplified: true,
+        jav_idol_prefer_chinese_name: true,
+      })
     else
       assert.equal(payload[`${tab}_page_size`], { jav: 40, idol: 48, studio: 50, series: 60 }[tab])
   }

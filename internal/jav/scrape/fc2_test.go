@@ -3,95 +3,54 @@ package scrape
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 
-	"javboss/internal/jav/scrape/javdbapi"
 	"javboss/internal/util"
 )
 
-func TestResolveFC2FilenameThroughJavDBAPI(t *testing.T) {
-	var paths []string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		switch r.URL.Path {
-		case "/api/v2/search":
-			if got := r.URL.Query().Get("q"); got != "FC2-4810487" {
-				t.Errorf("query = %q, want FC2-4810487", got)
-			}
-			fmt.Fprint(w, `{"success":1,"data":{"movies":[{"id":"wrong","number":"FC2-4810488"},{"id":"match","number":"FC2-4810487"}]}}`)
-		case "/api/v4/movies/match":
-			fmt.Fprint(w, `{"success":1,"data":{"movie":{"number":"FC2-4810487","origin_title":"Title","cover_url":"https://images.test/fc2.jpg","duration":120,"type":3}}}`)
-		default:
-			t.Errorf("unexpected request: %s", r.URL.Path)
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-	client := NewMetadataClient(map[Provider]any{ProviderJavDBAPI: javdbapi.New(server.Client(), server.URL)}, nil)
-	filename := "FC2PPV-4810487.mp4"
-	info, err := client.ResolveJavByCodes(context.Background(), util.ExtractCodeFromName(filename), util.ExtractUncensoredCodesFromName(filename))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Code != "FC2-PPV-4810487" || info.Provider != ProviderJavDBAPI || info.Title != "Title" || info.DurationMin != 120 || info.CoverURL != "https://images.test/fc2.jpg" {
-		t.Fatalf("unexpected metadata: %+v", info)
-	}
-	if len(paths) != 2 {
-		t.Fatalf("request paths = %v, want search then detail", paths)
-	}
-}
-
-func TestResolveFC2ProviderFallback(t *testing.T) {
+func TestResolveFC2ProviderOrder(t *testing.T) {
+	fallback := []Provider{ProviderAirAV, ProviderFreeJavBT, ProviderAvsox}
 	for _, tc := range []struct {
 		name      string
-		apiErr    error
+		hit       Provider
+		avsoxErr  error
 		wantCalls []Provider
 	}{
-		{"api hit", nil, []Provider{ProviderJavDBAPI}},
-		{"api miss", ErrNotFound, []Provider{ProviderJavDBAPI, ProviderAvsox}},
-		{"api failure", errors.New("request failed"), []Provider{ProviderJavDBAPI, ProviderAvsox}},
+		{"airav hit", ProviderAirAV, nil, fallback[:1]},
+		{"freejavbt hit", ProviderFreeJavBT, nil, fallback[:2]},
+		{"avsox hit", ProviderAvsox, nil, fallback[:3]},
+		{"not found", ProviderUnknown, ErrNotFound, fallback},
+		{"avsox timeout", ProviderUnknown, context.DeadlineExceeded, fallback},
 	} {
-		for _, forced := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/forced=%t", tc.name, forced), func(t *testing.T) {
-				var calls []Provider
-				client := NewMetadataClient(map[Provider]any{
-					ProviderJavDBAPI: movieLookupFunc(func(_ context.Context, code string) (*JavInfo, error) {
-						calls = append(calls, ProviderJavDBAPI)
-						if code != "FC2-PPV-1234567" {
-							t.Fatalf("API input = %q", code)
-						}
-						if tc.apiErr != nil {
-							return nil, tc.apiErr
-						}
-						return &JavInfo{Code: code, Provider: ProviderJavDBAPI}, nil
-					}),
-					ProviderAvsox: movieLookupFunc(func(_ context.Context, code string) (*JavInfo, error) {
-						calls = append(calls, ProviderAvsox)
-						if code != "FC2-PPV-1234567" {
-							t.Fatalf("Avsox input = %q", code)
-						}
-						return &JavInfo{Code: code, Provider: ProviderAvsox}, nil
-					}),
-				}, nil)
-				filename := "FC2PPV-1234567.mp4"
-				codes := util.ExtractCodeFromName(filename)
-				uncensoredCodes := util.ExtractUncensoredCodesFromName(filename)
-				if forced {
-					codes = []string{"FC2-PPV-1234567"}
-					uncensoredCodes = codes
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []Provider
+			providers := make(map[Provider]any)
+			for _, provider := range fallback {
+				providers[provider] = movieLookupFunc(func(_ context.Context, code string) (*JavInfo, error) {
+					calls = append(calls, provider)
+					if provider == ProviderAvsox && tc.avsoxErr != nil {
+						return nil, tc.avsoxErr
+					}
+					if provider != tc.hit {
+						return nil, ErrNotFound
+					}
+					return &JavInfo{Code: code, Provider: provider}, nil
+				})
+			}
+			client := NewMetadataClient(providers, nil)
+			candidates := util.ExtractJavCodeCandidates("FC2PPV-4810487.mp4")
+			info, err := client.ResolveJavByCodes(t.Context(), candidates)
+			if !slices.Equal(calls, tc.wantCalls) || !errors.Is(err, tc.avsoxErr) {
+				t.Fatalf("calls=%v err=%v, want calls=%v err=%v", calls, err, tc.wantCalls, tc.avsoxErr)
+			}
+			if tc.avsoxErr != nil {
+				if info != nil {
+					t.Fatalf("unexpected result: %+v", info)
 				}
-				info, err := client.ResolveJavByCodes(context.Background(), codes, uncensoredCodes)
-				if err != nil || info == nil || info.Code != "FC2-PPV-1234567" || info.Provider != tc.wantCalls[len(tc.wantCalls)-1] {
-					t.Fatalf("result = %+v, %v", info, err)
-				}
-				if !slices.Equal(calls, tc.wantCalls) {
-					t.Fatalf("calls = %v, want %v", calls, tc.wantCalls)
-				}
-			})
-		}
+			} else if info == nil || info.Provider != tc.wantCalls[len(tc.wantCalls)-1] || info.Code != "FC2-PPV-4810487" {
+				t.Fatalf("unexpected FC2 result: %+v", info)
+			}
+		})
 	}
 }

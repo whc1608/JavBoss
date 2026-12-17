@@ -1,0 +1,252 @@
+package task
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"javboss/internal/jav/scrape"
+	"javboss/internal/models"
+)
+
+func TestEnrichStudiosProviderOrder(test *testing.T) {
+	uncensored, censored := true, false
+	for _, tc := range []struct {
+		name     string
+		state    *bool
+		studios  map[scrape.Provider]string
+		errors   map[scrape.Provider]error
+		want     string
+		fallback bool
+	}{
+		{
+			name: "censored prefers javdatabase", state: &censored,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: " First Studio "},
+			want:    "First Studio",
+		},
+		{
+			name: "censored prefers English fallback", state: &censored, fallback: true,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "片商", scrape.ProviderR18Dev: "English Studio"},
+			want:    "English Studio",
+		},
+		{
+			name: "censored fallback on failure", state: &censored, fallback: true,
+			errors:  map[scrape.Provider]error{scrape.ProviderJavDatabase: errors.New("http 503")},
+			studios: map[scrape.Provider]string{scrape.ProviderR18Dev: "English Studio"},
+			want:    "English Studio",
+		},
+		{
+			name: "censored whitespace remains missing", fallback: true, state: &censored,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "  "},
+			want:    "",
+		},
+		{
+			name: "censored not found remains missing", fallback: true, state: &censored,
+			errors:  map[scrape.Provider]error{scrape.ProviderJavDatabase: scrape.ErrNotFound},
+			studios: map[scrape.Provider]string{},
+			want:    "",
+		},
+		{
+			name: "censored never falls back to javbus", fallback: true, state: &censored,
+			studios: map[scrape.Provider]string{scrape.ProviderJavBus: "Unwanted Studio"},
+		},
+		{
+			name:    "unknown state uses censored order",
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "English Studio"},
+			want:    "English Studio",
+		},
+		{
+			name: "censored skips conflicting local names", state: &censored, fallback: true,
+			studios: map[scrape.Provider]string{scrape.ProviderJavDatabase: "甲社", scrape.ProviderR18Dev: "乙社"},
+		},
+		{
+			name: "uncensored skips conflicting local names", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderAvsox: "カリビアンコム", scrape.ProviderJavBus: "一本道"},
+		},
+		{
+			name: "uncensored keeps a sole local name", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderJavBus: "一本道"}, want: "一本道",
+		},
+		{
+			name: "uncensored skips conflicting English names", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderAvsox: "AVSOX Studio", scrape.ProviderJavBus: "Third Studio"},
+		},
+		{
+			name: "uncensored falls back on provider failure", state: &uncensored,
+			errors:  map[scrape.Provider]error{scrape.ProviderAvsox: errors.New("provider unavailable")},
+			studios: map[scrape.Provider]string{scrape.ProviderJavBus: "JavBus Studio"},
+			want:    "JavBus Studio",
+		},
+		{
+			name: "uncensored javbus last resort", state: &uncensored,
+			studios: map[scrape.Provider]string{scrape.ProviderAvsox: "", scrape.ProviderJavBus: "JavBus Studio"},
+			want:    "JavBus Studio",
+		},
+		{
+			name: "uncensored all missing", state: &uncensored,
+		},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			wantCalls := []scrape.Provider{scrape.ProviderJavDatabase}
+			if tc.fallback {
+				wantCalls = append(wantCalls, scrape.ProviderR18Dev)
+			}
+			if tc.state != nil && *tc.state {
+				wantCalls = []scrape.Provider{scrape.ProviderAvsox, scrape.ProviderJavBus}
+			}
+			batch, gdb := movieTestBatch(test)
+			series := models.JavSeries{Name: "Existing Series"}
+			if err := gdb.Create(&series).Error; err != nil {
+				test.Fatal(err)
+			}
+			row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001", Title: "Original title", ZhTitle: "Original Chinese title", SeriesID: &series.ID, IsUncensored: tc.state}
+			if err := gdb.Create(&row).Error; err != nil {
+				test.Fatal(err)
+			}
+			var calls []scrape.Provider
+			var callsMu sync.Mutex
+			lookup := func(_ context.Context, code string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
+				callsMu.Lock()
+				calls = append(calls, provider)
+				callsMu.Unlock()
+				if code != row.Code {
+					test.Errorf("lookup code=%q", code)
+				}
+				if err := tc.errors[provider]; err != nil {
+					return nil, err
+				}
+				studio, ok := tc.studios[provider]
+				if !ok {
+					return nil, nil
+				}
+				return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: studio, Title: "Unwanted title", Series: "Unwanted Series", Actors: []string{"Unwanted Idol"}, IsUncensored: &uncensored}, nil
+			}
+			if _, err := batch.fillMovieMetadata(test.Context(), movieItem(row), "studio", lookup); err != nil {
+				test.Fatal(err)
+			}
+			slices.Sort(calls)
+			slices.Sort(wantCalls)
+			if !reflect.DeepEqual(calls, wantCalls) {
+				test.Fatalf("calls=%v, want %v", calls, wantCalls)
+			}
+			var got models.Jav
+			if err := gdb.Preload("Studio").Preload("Series").Preload("Idols").First(&got, row.ID).Error; err != nil {
+				test.Fatal(err)
+			}
+			if tc.want == "" {
+				if got.StudioID != nil {
+					test.Fatalf("unexpected studio: %+v", got.Studio)
+				}
+			} else if got.Studio == nil || got.Studio.Name != tc.want {
+				test.Fatalf("studio not filled or series not linked: %+v", got)
+			}
+			if got.Title != row.Title || got.ZhTitle != row.ZhTitle || !reflect.DeepEqual(got.IsUncensored, row.IsUncensored) || len(got.Idols) != 0 || got.Series.Name != series.Name {
+				test.Fatalf("unrelated metadata changed: %+v", got)
+			}
+		})
+	}
+}
+
+func TestEnrichStudiosPreservesConcurrentManualEdit(test *testing.T) {
+	batch, gdb := movieTestBatch(test)
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001"}
+	if err := gdb.Create(&row).Error; err != nil {
+		test.Fatal(err)
+	}
+	_, err := batch.fillMovieMetadata(test.Context(), movieItem(row), "studio", func(ctx context.Context, _ string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
+		if provider == scrape.ProviderJavDatabase {
+			if err := batch.store.UpdateJavStudio(ctx, row.ID, "Manual Studio"); err != nil {
+				test.Error(err)
+				return nil, err
+			}
+		}
+		return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: "Automatic Studio"}, nil
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := gdb.Preload("Studio").First(&row, row.ID).Error; err != nil {
+		test.Fatal(err)
+	}
+	if row.Studio == nil || row.Studio.Name != "Manual Studio" {
+		test.Fatalf("manual studio overwritten: %+v", row)
+	}
+}
+
+func TestEnrichStudiosStopsOnCancellation(test *testing.T) {
+	batch, gdb := movieTestBatch(test)
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001"}
+	if err := gdb.Create(&row).Error; err != nil {
+		test.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var calls atomic.Int32
+	_, err := batch.fillMovieMetadata(ctx, movieItem(row), "studio", func(context.Context, string, scrape.Provider, int64) (*scrape.JavInfo, error) {
+		calls.Add(1)
+		cancel()
+		return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: "Canceled Studio"}, nil
+	})
+	if !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+		test.Fatalf("cancellation: err=%v calls=%d", err, calls.Load())
+	}
+	if err := gdb.First(&row, row.ID).Error; err != nil {
+		test.Fatal(err)
+	}
+	if row.StudioID != nil {
+		test.Fatal("canceled lookup filled studio")
+	}
+}
+
+func TestEnrichStudiosQueriesProvidersConcurrentlyWithoutCreatingAliases(test *testing.T) {
+	batch, gdb := movieTestBatch(test)
+	studio := models.JavStudio{Name: "元の片商"}
+	if err := gdb.Create(&studio).Error; err != nil {
+		test.Fatal(err)
+	}
+	uncensored := true
+	row := models.Jav{ReleaseUnix: testReleaseUnix, Code: "STUDIO-001", IsUncensored: &uncensored}
+	if err := gdb.Create(&row).Error; err != nil {
+		test.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var started atomic.Int32
+	ready := make(chan struct{})
+	names := map[scrape.Provider]string{
+		scrape.ProviderAvsox:  "元の片商",
+		scrape.ProviderJavBus: "English Studio",
+	}
+	_, err := batch.fillMovieMetadata(ctx, movieItem(row), "studio", func(ctx context.Context, _ string, provider scrape.Provider, _ int64) (*scrape.JavInfo, error) {
+		if started.Add(1) == 2 {
+			close(ready)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ready:
+			return &scrape.JavInfo{ReleaseUnix: testReleaseUnix, Studio: names[provider]}, nil
+		}
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := gdb.Preload("Studio").First(&row, row.ID).Error; err != nil {
+		test.Fatal(err)
+	}
+	if row.Studio.Name != "English Studio" || *row.StudioID == studio.ID {
+		test.Fatalf("unexpected canonical studio: %+v", row.Studio)
+	}
+	var aliases []string
+	if err := gdb.Model(&models.JavStudioAlias{}).Pluck("alias", &aliases).Error; err != nil {
+		test.Fatal(err)
+	}
+	if len(aliases) != 0 {
+		test.Fatalf("aliases=%v", aliases)
+	}
+}

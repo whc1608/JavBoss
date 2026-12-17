@@ -7,7 +7,6 @@ import {
   replaceJavFavoriteGroups,
   reorderJavFavoriteGroups,
   renameJavFavoriteGroup,
-  deleteJavFavoriteGroup,
   fetchJavFavoriteGroupItems,
   reorderJavFavoriteGroupItems,
   removeJavFavoriteGroupItems,
@@ -207,25 +206,29 @@ export default function useFavoriteGroups({
       if (currentGroupId === nextGroupId) return
 
       saveScrollBeforeUrlStateChange()
-      setJavSearchInput('')
-      useStore.setState({
-        javSearchTerm: '',
-        javIdolIds: [],
-        javTags: [],
-        javStudioId: null,
-        javStudioName: '',
-        javSeriesId: null,
-        javSeriesName: '',
-        javPrefix: '',
-        javSoloOnly: false,
-        javFavoriteRatingEnabled: false,
-        javFavoriteRatingMin: 0.5,
-        javFavoriteRatingMax: 5,
-        idolProfileFilters: createDefaultIdolProfileFilters(),
-        javRandomMode: false,
-        javRandomSeed: null,
+      useStore.getState().runNavigation(() => {
+        useStore.getState().updateQuery({
+          javSearchTerm: '',
+          javIdolIds: [],
+          javTags: [],
+          javStudioId: null,
+          javStudioName: '',
+          javSeriesId: null,
+          javSeriesName: '',
+          javPrefix: '',
+          javSoloOnly: false,
+          javActorCounts: [],
+          javMovieType: '',
+          javFavoriteRatingEnabled: false,
+          javFavoriteRatingMin: 0.5,
+          javFavoriteRatingMax: 5,
+          idolProfileFilters: createDefaultIdolProfileFilters(),
+          javRandomMode: false,
+          javRandomSeed: null,
+        })
+        setJavSearchInput(useStore.getState().javSearchTerm)
+        setActiveFavoriteGroupId(type, nextGroupId)
       })
-      setActiveFavoriteGroupId(type, nextGroupId)
     },
     [
       activeFavoriteGroupId,
@@ -330,13 +333,10 @@ export default function useFavoriteGroups({
   const handleDeleteIdolFavoriteGroup = useCallback(
     async (groupId) => {
       const type = favoriteManageEntityType || 'idol'
-      await deleteJavFavoriteGroup(type, groupId)
-      if (Number(activeFavoriteGroupId(type)) === Number(groupId)) {
-        setActiveFavoriteGroupId(type, null)
-      }
+      await useStore.getState().deleteFavoriteGroup(type, groupId)
       await reloadFavoriteData(type)
     },
-    [favoriteManageEntityType, activeFavoriteGroupId, reloadFavoriteData, setActiveFavoriteGroupId]
+    [favoriteManageEntityType, reloadFavoriteData]
   )
 
   const handleLoadIdolFavoriteGroupIdols = useCallback(

@@ -43,15 +43,25 @@ The frontend lives in `web/`; paths below are relative to that directory.
 - If a command is found already running under `powershell.exe`, restart it with `pwsh` instead of adding encoding workarounds.
 
 ## Coding Style & Naming Conventions
+- Go: Use short, descriptive names for variables, parameters, and method receivers in both production code and tests. Avoid ambiguous single-letter names like `m` or `j`.
 - Go: run `gofmt -w` and keep imports/go mod tidy; use context as first arg, return wrapped errors with lower-case messages, and log via `internal/common/logging`. Keep package names lowercase and files scoped to their package.
 - Frontend: functional React components in PascalCase (`VideoGrid.jsx`), hooks/helpers camelCase. Keep styles in Tailwind/`index.css`; prefer colocated component styles. Format with `npm run format` / `npm run format:check`; lint with `npm run lint`.
 - Naming: API routes are RESTful (`/videos`, `/tags`, `/directories`); keep new endpoints consistent and document query params.
 - Do not modify README files unless the user explicitly requests it.
 
 ## Frontend Implementation Guidelines
+
+### Components and Interactions
+
 - Prefer built-in capabilities of React, the existing component libraries (such as MUI), and the browser/platform. Check existing props, hooks, native HTML behavior, and CSS before implementing custom behavior.
 - Prefer configuration and composition over reimplementing framework or platform behavior. Avoid custom event tracking, focus management, timers, or state machines when existing capabilities meet the requirement.
 - When custom logic is necessary, keep it minimal and local, explain the specific gap it addresses, and preserve built-in accessibility and interaction behavior. Do not turn a local UI fix into a general-purpose mechanism without a concrete need.
+
+### Query State and Navigation Architecture
+
+- Keep one source of truth for committed queries; separate drafts and server data, and derive URLs, requests, and filter counts consistently.
+- Enforce one-way data flow: user commands atomically commit query state and update history; history navigation restores state without write-back loops. Use stable IDs and reject stale responses.
+- Fix shared rules instead of accumulating special cases; verify navigation consistency and browser API compatibility on plain HTTP LAN deployments.
 
 ## Database Migration Guidance
 - Do not modify existing DB migration files. Add a new migration for every schema or data migration change, and use that new migration to reconcile schema details such as column order when needed.

@@ -17,19 +17,26 @@ const (
 )
 
 var lookupJavCacheKeyVersionByProvider = map[Provider]string{
+	ProviderR18Dev:      "v3", // Only metadata from the DVD detail endpoint.
+	ProviderFreeJavBT:   "v4", // Parse dates and runtimes with full-width separators.
+	ProviderAirAV:       "v4", // Skip stale detail links before caching a miss.
 	ProviderJavBus:      "v8", // Use the producer for uncensored studios and the publisher for censored studios.
 	ProviderJavDatabase: "v4",
+	// 版本号取两边较高的那个：本地升过 v5/v6（持久化 provider 评分），
+	// 上游升到 v7（解析相对 poster URL）。取高值保证旧缓存全部失效，
+	// 不会让本地的评分缓存或上游的新解析结果相互污染。
 	ProviderJavDB:       "v5", // Persist provider rating.
-	ProviderJavDBAPI:    "v6", // Persist provider rating.
-	ProviderAvmoo:       "v6",
-	ProviderAvsox:       "v3",
-	ProviderJavMenu:     "v2",
+	ProviderJavDBAPI:    "v6", // Persist provider rating; drop localized title.
+	ProviderAvmoo:       "v7", // Resolve relative poster URLs.
+	ProviderAvsox:       "v4", // Resolve relative poster URLs.
+	ProviderJavMenu:     "v5", // Exclude male cast links.
 	ProviderThePornDB:   "v2",
+	ProviderJPHoo:       "v3", // Use original actor names from the English work page.
 }
 
 var lookupActressNameCacheKeyVersionByProvider = map[Provider]string{
-	ProviderMinnanoAV: "v3",
-	ProviderAVWiki:    "v2", // Normalize RomanName to given-name-first order.
+	ProviderMinnanoAV: "v4", // Keep previously invalidated false misses unreadable.
+	ProviderAVWiki:    "v5", // Keep previously invalidated false misses unreadable.
 }
 
 // LookupCache is a persistent key-value store for provider lookup results.
@@ -134,14 +141,23 @@ func cacheableLookupResult(c *MetadataClient, key string, value any, err error) 
 	}
 }
 
-func lookupCacheKey(provider Provider, method, input string) string {
-	return strings.Join([]string{
+// providerLookupCacheKey uses the same provider instance that runs the lookup.
+func providerLookupCacheKey(provider Provider, implementation any, method, input string) string {
+	return lookupCacheKey(provider, method, input, configuredProviderBaseURL(provider, implementation))
+}
+
+func lookupCacheKey(provider Provider, method, input string, discriminator ...string) string {
+	parts := []string{
 		lookupCacheKeyVersion(provider, method),
 		"jav",
 		ParseProvider(int(provider)).String(),
 		method,
 		normalizeLookupCacheInput(method, input),
-	}, ":")
+	}
+	if len(discriminator) > 0 && strings.TrimSpace(discriminator[0]) != "" {
+		parts = append(parts, discriminator[0])
+	}
+	return strings.Join(parts, ":")
 }
 
 func lookupCacheKeyVersion(provider Provider, method string) string {

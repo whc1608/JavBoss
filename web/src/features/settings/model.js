@@ -35,21 +35,15 @@ const javSettingsFieldsByTab = {
     'javHideSeriesInput',
     'javHideIdolsInput',
     'javHideTagsInput',
-    'javHideActionsInput',
     'javFavoriteRatingShowFullInput',
     'javWaterfallDefaultInput',
     'javSortInput',
     'javSortRulesInput',
   ],
-  idol: [
-    'idolPageSizeInput',
-    'idolWaterfallDefaultInput',
-    'idolSortInput',
-    'javIdolPreferChineseNameInput',
-  ],
+  idol: ['idolPageSizeInput', 'idolWaterfallDefaultInput', 'idolSortInput'],
   studio: ['studioPageSizeInput', 'studioWaterfallDefaultInput'],
   series: ['seriesPageSizeInput', 'seriesWaterfallDefaultInput'],
-  tag: ['javTagShowSimplifiedInput'],
+  general: ['javTagShowSimplifiedInput', 'javIdolPreferChineseNameInput'],
 }
 
 export function createJavSettingsDraft(state, tab) {
@@ -82,7 +76,6 @@ export function createJavSettingsDraft(state, tab) {
     javHideSeriesInput: configFlag(config?.jav_hide_series),
     javHideIdolsInput: configFlag(config?.jav_hide_idols),
     javHideTagsInput: configFlag(config?.jav_hide_tags),
-    javHideActionsInput: configFlag(config?.jav_hide_actions),
     javFavoriteRatingShowFullInput: configFlag(config?.jav_favorite_rating_show_full, false),
     javWaterfallDefaultInput: configFlag(config?.jav_waterfall_default),
     idolPageSizeInput: idolPageSize,

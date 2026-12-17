@@ -117,6 +117,29 @@ func TestParseAvmooCoverURLFromFixture(t *testing.T) {
 	}
 }
 
+func TestAvmooMovieInfoFromAPIResolvesPosterURL(t *testing.T) {
+	for _, tc := range []struct {
+		name, large, small, want string
+	}{
+		{"absolute", "https://images.test/large.jpg", "/small.jpg", "https://images.test/large.jpg"},
+		{"relative", "/large.jpg", "", avmooBaseURL + "/large.jpg"},
+		{"protocol relative", "//images.test/large.jpg", "", "https://images.test/large.jpg"},
+		{"small fallback", "", "/small.jpg", avmooBaseURL + "/small.jpg"},
+		{"empty", "", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := avmooMovieInfoFromAPI(&avmooAPIMovie{
+				MovieFanHao: "TEST-001",
+				PosterLarge: tc.large,
+				PosterSmall: tc.small,
+			})
+			if info == nil || info.CoverURL != tc.want {
+				t.Fatalf("info=%+v, want cover URL %q", info, tc.want)
+			}
+		})
+	}
+}
+
 func TestAvmooMovieInfoFromAPI(t *testing.T) {
 	var movie avmooAPIMovie
 	if err := json.Unmarshal([]byte(avmooAPIMovieFixture), &movie); err != nil {
@@ -181,19 +204,15 @@ func TestAvmooMovieInfoFromAPI(t *testing.T) {
 	}
 }
 
-func TestFindAvmooAPISearchResultMatchesExactCode(t *testing.T) {
-	results := []avmooAPIMovie{
-		{MovieID: "wrong", MovieFanHao: "IPX-228R"},
-		{MovieID: "want", MovieFanHao: "IPX-228"},
-		{MovieID: "other", MovieFanHao: "IPX-229"},
-	}
-
-	got := findAvmooAPISearchResult(results, "ipx228")
-	if got == nil {
-		t.Fatal("expected result, got nil")
-	}
-	if got.MovieID != "want" {
-		t.Fatalf("unexpected movie id: %q", got.MovieID)
+func TestAvmooSearchResultMatchesExactCode(t *testing.T) {
+	for _, tc := range []struct {
+		code string
+		want bool
+	}{{"IPX-228R", false}, {"IPX-228", true}, {"IPX-229", false}} {
+		hit := avshared.MovieSearchResult{MovieID: "movie", MovieFanHao: tc.code}
+		if hit.Matches("ipx228", normalizeAvmooCode) != tc.want {
+			t.Errorf("unexpected match for %q", tc.code)
+		}
 	}
 }
 

@@ -117,6 +117,13 @@ func TestLookupCacheKeyVersionIsProviderSpecific(t *testing.T) {
 		want     string
 	}{
 		{
+			name:     "jphoo original actors invalidate localized cache",
+			provider: ProviderJPHoo,
+			method:   "lookup_jav",
+			input:    "ipx-228",
+			want:     "v3:jav:jphoo:lookup_jav:IPX-228",
+		},
+		{
 			name:     "javbus lookup jav uses provider version",
 			provider: ProviderJavBus,
 			method:   "lookup_jav",
@@ -138,7 +145,7 @@ func TestLookupCacheKeyVersionIsProviderSpecific(t *testing.T) {
 			want:     "v5:jav:javdb:lookup_jav:ABC-001",
 		},
 		{
-			name:     "javdb-api lookup jav uses strict number version",
+			name:     "javdb-api excludes cached localized titles",
 			provider: ProviderJavDBAPI,
 			method:   "lookup_jav",
 			input:    "abc-001",
@@ -170,21 +177,21 @@ func TestLookupCacheKeyVersionIsProviderSpecific(t *testing.T) {
 			provider: ProviderAvmoo,
 			method:   "lookup_jav",
 			input:    "abc-001",
-			want:     "v6:jav:avmoo:lookup_jav:ABC-001",
+			want:     "v7:jav:avmoo:lookup_jav:ABC-001",
 		},
 		{
 			name:     "avsox lookup jav uses provider version",
 			provider: ProviderAvsox,
 			method:   "lookup_jav",
 			input:    "030919_047",
-			want:     "v3:jav:avsox:lookup_jav:030919_047",
+			want:     "v4:jav:avsox:lookup_jav:030919_047",
 		},
 		{
 			name:     "javmenu lookup jav uses provider version",
 			provider: ProviderJavMenu,
 			method:   "lookup_jav",
 			input:    "abc-001",
-			want:     "v2:jav:javmenu:lookup_jav:ABC-001",
+			want:     "v5:jav:javmenu:lookup_jav:ABC-001",
 		},
 		{
 			name:     "javdb actress url uses fallback version",
@@ -205,14 +212,14 @@ func TestLookupCacheKeyVersionIsProviderSpecific(t *testing.T) {
 			provider: ProviderMinnanoAV,
 			method:   "lookup_actress_name",
 			input:    "倉沢裕美",
-			want:     "v3:jav:minnanoav:lookup_actress_name:倉沢裕美",
+			want:     "v4:jav:minnanoav:lookup_actress_name:倉沢裕美",
 		},
 		{
 			name:     "avwiki actress lookup uses normalized roman name version",
 			provider: ProviderAVWiki,
 			method:   "lookup_actress_name",
 			input:    "九井スナオ",
-			want:     "v2:jav:avwiki:lookup_actress_name:九井スナオ",
+			want:     "v5:jav:avwiki:lookup_actress_name:九井スナオ",
 		},
 	}
 
@@ -262,7 +269,191 @@ type countingLookupProvider struct {
 	javCalls int
 }
 
-func (p *countingLookupProvider) LookupJavByCode(_ context.Context, _ string) (*JavInfo, error) {
+func (p *countingLookupProvider) LookupJavByCode(_ context.Context, _ string, _ ...int64) (*JavInfo, error) {
 	p.javCalls++
 	return p.javInfo, p.err
+}
+
+func TestLookupJavReleaseDateCacheIsolation(t *testing.T) {
+	const day = int64(1704067200)
+	provider := &countingLookupProvider{}
+	client := NewMetadataClient(map[Provider]any{ProviderJPHoo: provider}, newMemoryLookupCache())
+	for _, tc := range []struct {
+		name   string
+		dates  []int64
+		remote int64
+		want   int64
+		calls  int
+	}{
+		{"ordinary lookup", nil, day, day, 1},
+		{"outside window", []int64{day + 11*86400}, day, 0, 2},
+		{"missing date", []int64{day + 12*86400}, 0, 0, 3},
+		{"matching day", []int64{day + 13*86400}, day + 13*86400, day + 13*86400, 4},
+		{"same UTC day cached", []int64{day + 14*86400 - 1}, 0, day + 13*86400, 4},
+		{"dated miss cached", []int64{day + 11*86400}, day + 86400, 0, 4},
+		{"ordinary hit unchanged", nil, 0, day, 4},
+		{"explicit unknown", []int64{0}, day, 0, 4},
+		{"invalid date", []int64{-1}, day, 0, 4},
+		{"ambiguous input", []int64{day, day + 86400}, day, 0, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider.javInfo = &JavInfo{Code: "ABC-001", ReleaseUnix: tc.remote}
+			got, err := client.LookupJavByCode(t.Context(), "ABC-001", ProviderJPHoo, tc.dates...)
+			if tc.want == 0 {
+				if !errors.Is(err, ErrNotFound) || got != nil {
+					t.Fatalf("unexpected result %+v err=%v", got, err)
+				}
+			} else if err != nil || got == nil || got.ReleaseUnix != tc.want {
+				t.Fatalf("result=%+v err=%v want=%d", got, err, tc.want)
+			}
+			if provider.javCalls != tc.calls {
+				t.Fatalf("calls=%d want=%d", provider.javCalls, tc.calls)
+			}
+		})
+	}
+}
+
+func TestLookupJavReleaseDateReusesOnlyMatchingCodeCache(t *testing.T) {
+	const day = int64(1704067200)
+	for _, tc := range []struct {
+		name      string
+		cachedDay int64
+		negative  bool
+		expired   bool
+		reuse     bool
+	}{
+		{name: "same UTC day", cachedDay: day + 86399, reuse: true},
+		{name: "ten days early", cachedDay: day - 10*86400, reuse: true},
+		{name: "ten days late", cachedDay: day + 10*86400 + 86399, reuse: true},
+		{name: "outside window", cachedDay: day - 10*86400 - 1},
+		{name: "unknown release date"},
+		{name: "ordinary not found", negative: true},
+		{name: "expired matching hit", cachedDay: day, expired: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := newMemoryLookupCache()
+			provider := &countingLookupProvider{javInfo: &JavInfo{Code: "ABC-001", ReleaseUnix: day, Title: "Fresh"}}
+			client := NewMetadataClient(map[Provider]any{ProviderJavBus: provider}, cache)
+			key := lookupCacheKey(ProviderJavBus, "lookup_jav", "ABC-001")
+			if tc.negative {
+				lookupCacheSetNotFound(client, key)
+			} else {
+				lookupCacheSetHit(client, key, &JavInfo{Code: "ABC-001", ReleaseUnix: tc.cachedDay, Title: "Cached"})
+			}
+			if tc.expired {
+				item := cache.items[key]
+				item.expiresAt = time.Now().Add(-time.Minute)
+				cache.items[key] = item
+			}
+			original := cache.items[key]
+			wantTitle, wantCalls := "Fresh", 1
+			if tc.reuse {
+				wantTitle, wantCalls = "Cached", 0
+			}
+			for i := 0; i < 2; i++ {
+				got, err := client.LookupJavByCode(t.Context(), "abc-001", ProviderJavBus, day)
+				if err != nil || got == nil || got.Title != wantTitle || provider.javCalls != wantCalls {
+					t.Fatalf("lookup %d: got=%+v err=%v calls=%d", i, got, err, provider.javCalls)
+				}
+			}
+			if got := cache.items[key]; got.expiresAt != original.expiresAt || string(got.value) != string(original.value) {
+				t.Fatal("dated lookup changed the ordinary cache entry")
+			}
+			if tc.reuse && len(cache.items) != 1 {
+				t.Fatal("reusing an ordinary hit should not create a new cache entry")
+			}
+		})
+	}
+}
+
+func TestLookupJavReleaseDateCacheTakesPriority(t *testing.T) {
+	const day = int64(1704067200)
+	provider := &countingLookupProvider{}
+	client := NewMetadataClient(map[Provider]any{ProviderJPHoo: provider}, newMemoryLookupCache())
+	for _, code := range []string{"HIT-001", "MISS-001"} {
+		key := lookupCacheKey(ProviderJPHoo, "lookup_jav", code)
+		datedKey := "release:v2:2024-01-01:" + key
+		lookupCacheSetHit(client, key, &JavInfo{Code: code, ReleaseUnix: day, Title: "Ordinary"})
+		if code == "HIT-001" {
+			lookupCacheSetHit(client, datedKey, &JavInfo{Code: code, ReleaseUnix: day, Title: "Dated"})
+		} else {
+			lookupCacheSetNotFound(client, datedKey)
+		}
+		got, err := client.LookupJavByCode(t.Context(), code, ProviderJPHoo, day)
+		if code == "HIT-001" {
+			if err != nil || got == nil || got.Title != "Dated" {
+				t.Fatalf("expected dated hit, got=%+v err=%v", got, err)
+			}
+		} else if !errors.Is(err, ErrNotFound) || got != nil {
+			t.Fatalf("expected dated miss, got=%+v err=%v", got, err)
+		}
+	}
+	if provider.javCalls != 0 {
+		t.Fatalf("unexpected provider calls: %d", provider.javCalls)
+	}
+}
+
+func TestDatedLookupIgnoresLegacyMiss(t *testing.T) {
+	const day = int64(1704067200)
+	provider := &countingLookupProvider{javInfo: &JavInfo{Code: "ABC-001", ReleaseUnix: day + 86400}}
+	client := NewMetadataClient(map[Provider]any{ProviderJavBus: provider}, newMemoryLookupCache())
+	lookupCacheSetNotFound(client, "release:2024-01-01:"+lookupCacheKey(ProviderJavBus, "lookup_jav", "ABC-001"))
+	for range 2 {
+		got, err := client.LookupJavByCode(t.Context(), "ABC-001", ProviderJavBus, day)
+		if err != nil || got == nil || got.ReleaseUnix != day+86400 || provider.javCalls != 1 {
+			t.Fatalf("got=%+v calls=%d err=%v", got, provider.javCalls, err)
+		}
+	}
+}
+
+func TestDatedLookupChecksOtherEditionsAfterInexactCodeHit(t *testing.T) {
+	const day = int64(1704067200)
+	provider := &countingLookupProvider{javInfo: &JavInfo{Code: "ABC-001", ReleaseUnix: day}}
+	client := NewMetadataClient(map[Provider]any{ProviderJPHoo: provider}, newMemoryLookupCache())
+	lookupCacheSetHit(client, lookupCacheKey(ProviderJPHoo, "lookup_jav", "ABC-001"), &JavInfo{Code: "ABC-001", ReleaseUnix: day - 86400})
+	got, err := client.LookupJavByCode(t.Context(), "ABC-001", ProviderJPHoo, day)
+	if err != nil || got == nil || got.ReleaseUnix != day || provider.javCalls != 1 {
+		t.Fatalf("got=%+v calls=%d err=%v", got, provider.javCalls, err)
+	}
+}
+
+func TestRefreshMovieBypassesCachedLookupsAndUpdatesCache(t *testing.T) {
+	const day int64 = 1704067200
+	for _, tc := range []struct {
+		name             string
+		seedDates, dates []int64
+		miss             bool
+	}{
+		{"dated hit", []int64{day}, []int64{day}, false},
+		{"code-only fallback", nil, []int64{day}, false},
+		{"undated hit", nil, nil, false},
+		{"dated miss", []int64{day}, []int64{day}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &countingLookupProvider{javInfo: &JavInfo{Code: "ABC-001", ReleaseUnix: day}}
+			if tc.miss {
+				p.javInfo = nil
+				p.err = ErrNotFound
+			}
+			client := NewMetadataClient(map[Provider]any{ProviderJavBus: p}, newMemoryLookupCache())
+			lookup := func(ctx context.Context, dates []int64) *JavInfo {
+				info, err := client.LookupJavByCode(ctx, "ABC-001", ProviderJavBus, dates...)
+				if err != nil && !errors.Is(err, ErrNotFound) {
+					t.Fatal(err)
+				}
+				return info
+			}
+			lookup(t.Context(), tc.seedDates)
+			p.err = nil
+			p.javInfo = &JavInfo{Code: "ABC-001", ReleaseUnix: day, Series: "Updated"}
+			if got := lookup(t.Context(), tc.dates); p.javCalls != 1 || (got == nil) != tc.miss || got != nil && got.Series != "" {
+				t.Fatalf("ordinary scan did not reuse cache: %+v calls=%d", got, p.javCalls)
+			}
+			for _, ctx := range []context.Context{RefreshMovie(t.Context()), t.Context()} {
+				if got := lookup(ctx, tc.dates); got == nil || got.Series != "Updated" || p.javCalls != 2 {
+					t.Fatalf("refresh: %+v calls=%d", got, p.javCalls)
+				}
+			}
+		})
+	}
 }

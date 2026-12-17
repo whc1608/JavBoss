@@ -13,6 +13,7 @@ import (
 
 	dbpkg "javboss/internal/db"
 	"javboss/internal/jav/scrape"
+	"javboss/internal/util"
 	"javboss/internal/models"
 )
 
@@ -101,7 +102,9 @@ func TestRunFillsMissingFieldsOnlyAndReplacesLowResCover(t *testing.T) {
 	stats, err := Run(context.Background(), Dependencies{
 		Store:    store,
 		CoverDir: coverDir,
-		ResolveInfo: func(_ context.Context, codes, _ []string) (*scrape.JavInfo, error) {
+		// 上游把候选参数改成 util.JavCodeCandidates 结构体
+		ResolveInfo: func(_ context.Context, candidates util.JavCodeCandidates) (*scrape.JavInfo, error) {
+			codes := candidates.All()
 			if len(codes) != 1 || codes[0] != "OLD-001" {
 				t.Fatalf("codes = %v", codes)
 			}

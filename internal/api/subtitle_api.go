@@ -163,6 +163,9 @@ func resolveVideoSubtitle(ctx context.Context, video *models.Video, request mpv.
 		return nil, "", err
 	}
 	languages := subtitleLanguages(cfg)
+	// 与 resolveSubtitleForCode 保持同一判定：只有允许下载时才把「无匹配」当成
+	// 需要提示的状态，否则静默返回 disabled。
+	allowDownload := !request.CacheOnly && (request.Manual || cfg["subtitle_auto_download"] == "true")
 	fullPath, _, err := resolveVideoPath(video.Path, video.DirectoryRef.Path)
 	if err != nil {
 		return nil, "", err
@@ -176,11 +179,13 @@ func resolveVideoSubtitle(ctx context.Context, video *models.Video, request mpv.
 	if video.Jav != nil {
 		code = strings.TrimSpace(video.Jav.Code)
 	}
-	if code == "" {
-		return nil, "ambiguous", nil
-	}
 	// Do not silently apply a whole-film subtitle to explicitly split files.
-	if subtitle.IsSplit(code, video.Filename) {
+	if code == "" || subtitle.IsSplit(code, video.Filename) {
+		// An automatic local/cache lookup should stay silent when no safe match
+		// is possible and online downloads are disabled.
+		if !allowDownload {
+			return nil, "disabled", nil
+		}
 		return nil, "ambiguous", nil
 	}
 	return resolveSubtitleForCode(ctx, code, request)

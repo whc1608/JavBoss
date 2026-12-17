@@ -15,6 +15,10 @@ const contentScript = fs.readFileSync(
   path.join(__dirname, "..", "content", "scrape-content.js"),
   "utf8",
 );
+const assistScript = fs.readFileSync(
+  path.join(__dirname, "..", "content", "javdb-assist.js"),
+  "utf8",
+);
 const assistLoadingHTML = fs.readFileSync(
   path.join(__dirname, "..", "assist-loading.html"),
   "utf8",
@@ -71,7 +75,7 @@ test("bridge resources are web accessible without broad host permissions", () =>
     "https://www.javbus.com/*",
     "https://www.javlibrary.com/*",
     "https://javdb.com/*",
-    "https://avsox.click/*",
+    "https://avsox.shop/*",
   ]);
   assert.deepEqual(manifest.optional_host_permissions, [
     "http://*/*",
@@ -96,11 +100,12 @@ test("bridge resources are web accessible without broad host permissions", () =>
   );
   assert.deepEqual(javDBScript.js, [
     "content/javdb-parser.js",
+    "content/javdb-assist.js",
     "content/scrape-content.js",
   ]);
   assert.equal(javDBScript.run_at, "document_start");
   const avsoxScript = manifest.content_scripts.find((entry) =>
-    entry.matches.includes("https://avsox.click/*"),
+    entry.matches.includes("https://avsox.shop/*"),
   );
   assert.deepEqual(avsoxScript.js, [
     "content/avsox-parser.js",
@@ -119,6 +124,7 @@ test("bridge resources are web accessible without broad host permissions", () =>
     "https://javdb.com/*",
     "https://www.javbus.com/*",
     "https://www.javlibrary.com/*",
+    "https://avsox.shop/*",
   ]);
   assert.equal(ownership.run_at, "document_idle");
   assert.notEqual(ownership.all_frames, true);
@@ -135,9 +141,9 @@ test("assisted JavDB navigation starts on a forced-light loading page", () => {
   assert.match(assistLoadingHTML, /name="color-scheme" content="only light"/);
   assert.match(assistLoadingHTML, /bgcolor="#ffffff"/);
   assert.match(assistLoadingCSS, /background: #fff/);
-  assert.match(contentScript, /position: fixed !important/);
-  assert.match(contentScript, /z-index: 2147483647 !important/);
-  assert.match(contentScript, /color-scheme: only light !important/);
+  assert.match(assistScript, /position: fixed !important/);
+  assert.match(assistScript, /z-index: 2147483647 !important/);
+  assert.match(assistScript, /color-scheme: only light !important/);
 });
 
 test("relay propagation uses a temporary marker instead of tab opener inheritance", () => {

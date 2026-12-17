@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,6 +106,9 @@ func blockJavdbAPIAuth(action string) {
 }
 
 func (p *JavDBAPIClient) get(ctx context.Context, path string, params url.Values, dest any) (err error) {
+	if err := checkAuthentication(ctx); err != nil {
+		return err
+	}
 	p.init()
 	if p.enforceAuthCooldown && javdbAPIAuthCoolingDown() {
 		return fmt.Errorf("javdb-api: request rejected (JWTVerificationError)")
@@ -131,6 +135,9 @@ func (p *JavDBAPIClient) get(ctx context.Context, path string, params url.Values
 	}
 	defer resp.Body.Close()
 	status = resp.StatusCode
+	if resp.StatusCode == http.StatusUnauthorized {
+		return pauseAuthentication("HTTP 401")
+	}
 	if resp.StatusCode == http.StatusNotFound {
 		return metadata.ErrNotFound
 	}
@@ -156,8 +163,13 @@ func (p *JavDBAPIClient) get(ctx context.Context, path string, params url.Values
 	}
 	success := strings.Trim(string(envelope.Success), "\"")
 	if success != "1" && !strings.EqualFold(success, "true") {
+		// 本地做了两件事：一是把 auth 冷却限制在生产客户端（enforceAuthCooldown），
+		// 二是保留上游对 JWTVerificationError 的全局暂停。两者顺序执行都生效。
 		if p.enforceAuthCooldown {
 			blockJavdbAPIAuth(envelope.Action)
+		}
+		if envelope.Action == "JWTVerificationError" {
+			return pauseAuthentication(envelope.Action)
 		}
 		return fmt.Errorf("javdb-api: request rejected (%s)", envelope.Action)
 	}
@@ -233,7 +245,7 @@ func (movie *javDBAPIMovie) metadataTitle() string {
 	return strings.TrimSpace(movie.ZhTitle)
 }
 
-func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAPIMovie, error) {
+func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string, releaseUnix ...int64) (*javDBAPIMovie, error) {
 	code = javDBAPIQueryCode(code)
 	if code == "" {
 		return nil, metadata.ErrNotFound
@@ -253,12 +265,35 @@ func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAP
 	if err := json.Unmarshal(search.Movies, &movies); err != nil {
 		return nil, fmt.Errorf("javdb-api: decode search results: %w", err)
 	}
-	id, err := resolveJavDBAPIMovieID(movies, code)
+	ids, err := resolveJavDBAPIMovieIDs(movies, code, len(releaseUnix) > 0)
 	if err != nil {
 		logging.Info("javdb-api search unmatched: code=%q candidates=%d err=%v", code, len(movies), err)
 		return nil, err
 	}
-	logging.Info("javdb-api search matched: code=%q movie_id=%s candidates=%d", code, id, len(movies))
+	var best *javDBAPIMovie
+	var selection metadata.ReleaseDateSelection
+	for _, id := range ids {
+		movie, err := p.movieDetail(ctx, code, id)
+		if len(releaseUnix) > 0 && errors.Is(err, metadata.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if selection.Consider(parseutil.ParseDateUnix(movie.ReleaseDate), releaseUnix...) {
+			best = movie
+			if selection.Exact() {
+				break
+			}
+		}
+	}
+	if best == nil {
+		return nil, metadata.ErrNotFound
+	}
+	return best, nil
+}
+
+func (p *JavDBAPIClient) movieDetail(ctx context.Context, code, id string) (*javDBAPIMovie, error) {
 	var data json.RawMessage
 	if err := p.get(ctx, "/api/v4/movies/"+url.PathEscape(id), nil, &data); err != nil {
 		return nil, err
@@ -284,33 +319,37 @@ func (p *JavDBAPIClient) movieByCode(ctx context.Context, code string) (*javDBAP
 }
 
 // Separators are part of the number: 053026_001 and 053026-001 must not match.
-func resolveJavDBAPIMovieID(movies []javDBAPIMovie, code string) (string, error) {
-	var id string
+func resolveJavDBAPIMovieIDs(movies []javDBAPIMovie, code string, allowMultiple bool) ([]string, error) {
+	var ids []string
 	for _, movie := range movies {
 		if !strings.EqualFold(javDBAPIQueryCode(movie.Number), javDBAPIQueryCode(code)) {
 			continue
 		}
-		if movie.ID == "" {
-			return "", fmt.Errorf("javdb-api: matched movie has no id")
+		id := string(movie.ID)
+		if id == "" {
+			return nil, fmt.Errorf("javdb-api: matched movie has no id")
 		}
-		if id != "" && id != string(movie.ID) {
-			return "", fmt.Errorf("javdb-api: ambiguous code %q", code)
+		if slices.Contains(ids, id) {
+			continue
 		}
-		id = string(movie.ID)
+		if !allowMultiple && len(ids) > 0 {
+			return nil, fmt.Errorf("javdb-api: ambiguous code %q", code)
+		}
+		ids = append(ids, id)
 	}
-	if id != "" {
-		return id, nil
+	if len(ids) == 0 {
+		return nil, metadata.ErrNotFound
 	}
-	return "", metadata.ErrNotFound
+	return ids, nil
 }
 
-func (p *JavDBAPIClient) LookupJavByCode(ctx context.Context, code string) (*metadata.JavInfo, error) {
-	movie, err := p.movieByCode(ctx, code)
+func (p *JavDBAPIClient) LookupJavByCode(ctx context.Context, code string, releaseUnix ...int64) (*metadata.JavInfo, error) {
+	movie, err := p.movieByCode(ctx, code, releaseUnix...)
 	if err != nil {
 		return nil, err
 	}
 	info := &metadata.JavInfo{
-		Title: movie.metadataTitle(), ZhTitle: strings.TrimSpace(movie.ZhTitle), Code: strings.TrimSpace(movie.Number),
+		Title: movie.metadataTitle(), Code: strings.TrimSpace(movie.Number),
 		Studio: strings.TrimSpace(movie.MakerName), Series: strings.TrimSpace(movie.SeriesName),
 		ReleaseUnix: parseutil.ParseDateUnix(movie.ReleaseDate), CoverURL: parseutil.ResolveSampleImageURL(p.baseURL, movie.CoverURL),
 		Provider: metadata.ProviderJavDBAPI, SampleImages: []metadata.SampleImage{},
@@ -515,8 +554,15 @@ func New(httpClient *http.Client, baseURL string) *JavDBAPIClient {
 
 // request uses this client's API identity, signing, rate limiter and transport.
 func (p *JavDBAPIClient) request(ctx context.Context, path string, params url.Values) (*http.Response, error) {
+	if err := checkAuthentication(ctx); err != nil {
+		return nil, err
+	}
 	p.init()
 	if err := p.limiter.Wait(ctx); err != nil {
+		return nil, err
+	}
+	// Another request may have failed authentication while this one was queued.
+	if err := checkAuthentication(ctx); err != nil {
 		return nil, err
 	}
 	query := url.Values{

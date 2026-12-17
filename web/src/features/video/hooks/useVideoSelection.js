@@ -1,3 +1,4 @@
+import { batchLibraryMutations } from '@/query/libraryInvalidation'
 import { useStore, videoSelectionKey } from '@/store'
 import { useShallow } from 'zustand/react/shallow'
 import { useState, useMemo, useEffect, useCallback } from 'react'
@@ -25,7 +26,7 @@ export default function useVideoSelection({
     total,
     videoTempSort,
     sortOrder,
-    selectedTags,
+    videoTagIds,
     searchTerm,
     videoHideJav,
     videoDirectoryId,
@@ -42,7 +43,7 @@ export default function useVideoSelection({
       total: state.total,
       videoTempSort: state.videoTempSort,
       sortOrder: state.sortOrder,
-      selectedTags: state.selectedTags,
+      videoTagIds: state.videoTagIds,
       searchTerm: state.searchTerm,
       videoHideJav: state.videoHideJav,
       videoDirectoryId: state.videoDirectoryId,
@@ -217,14 +218,16 @@ export default function useVideoSelection({
     const deletedKeys = []
     const failed = []
     try {
-      for (const target of targets) {
-        try {
-          await deleteVideoLocation(target.videoId, target.locationId)
-          deletedKeys.push(target.key)
-        } catch (err) {
-          failed.push({ target, err })
+      await batchLibraryMutations(async () => {
+        for (const target of targets) {
+          try {
+            await deleteVideoLocation(target.videoId, target.locationId)
+            deletedKeys.push(target.key)
+          } catch (err) {
+            failed.push({ target, err })
+          }
         }
-      }
+      })
 
       if (deletedKeys.length > 0) {
         useStore.getState().removeVideoLocations(deletedKeys)
@@ -416,7 +419,7 @@ export default function useVideoSelection({
       const response = await fetchVideos({
         limit,
         offset,
-        tags: selectedTags,
+        tagIds: videoTagIds,
         search: searchTerm || '',
         sort: effectiveSort,
         hideJav: videoHideJav,
@@ -437,7 +440,7 @@ export default function useVideoSelection({
   }, [
     randomMode,
     searchTerm,
-    selectedTags,
+    videoTagIds,
     sortOrder,
     total,
     videoHideJav,

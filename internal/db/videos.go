@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"javboss/internal/models"
+	"javboss/internal/util"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -79,6 +80,7 @@ func (store *Store) ListVideos(ctx context.Context, limit, offset int, tagNames 
 	}
 	query = applyDirectoryFilter(query, "video_location", directoryIDs)
 	query = applyVideoSubdirectoryFilter(query, filters)
+	query = applyVideoTagIDs(query, filters)
 	if useExpr {
 		query = query.Order(clause.OrderBy{Expression: orderExpr})
 	} else {
@@ -144,6 +146,7 @@ func (store *Store) CountVideos(ctx context.Context, tagNames []string, search s
 		}
 		base = applyDirectoryFilter(base, "video_location", directoryIDs)
 		base = applyVideoSubdirectoryFilter(base, filters)
+		base = applyVideoTagIDs(base, filters)
 		if like != "" {
 			base = base.Where("video_location.filename LIKE ? COLLATE NOCASE", like)
 		}
@@ -168,6 +171,7 @@ func (store *Store) CountVideos(ctx context.Context, tagNames []string, search s
 	}
 	sub = applyDirectoryFilter(sub, "video_location", directoryIDs)
 	sub = applyVideoSubdirectoryFilter(sub, filters)
+	sub = applyVideoTagIDs(sub, filters)
 
 	if like != "" {
 		sub = sub.Where("video_location.filename LIKE ? COLLATE NOCASE", like)
@@ -210,8 +214,6 @@ func (store *Store) UpdateVideoJavScrapeOverride(ctx context.Context, videoID in
 	if videoID <= 0 {
 		return nil, errors.New("video id cannot be zero")
 	}
-	override = strings.TrimSpace(override)
-
 	if err := store.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		return updateVideoJavScrapeOverrideTx(tx, videoID, override)
 	}); err != nil {
@@ -231,8 +233,7 @@ func updateVideoJavScrapeOverrideTx(tx *gorm.DB, videoID int64, override string)
 	if videoID <= 0 {
 		return errors.New("video id cannot be zero")
 	}
-	override = strings.TrimSpace(override)
-	overrideCode := javScrapeOverrideCode(override)
+	override = util.NormalizeJavScrapeOverride(override)
 
 	res := tx.Model(&models.Video{}).
 		Where("id = ?", videoID).
@@ -249,13 +250,14 @@ func updateVideoJavScrapeOverrideTx(tx *gorm.DB, videoID int64, override string)
 	clearLinks := tx.Model(&models.VideoLocation{}).
 		Where("video_id = ?", videoID)
 	if override != models.JavScrapeOverrideSkip {
+		overrideCode := strings.TrimPrefix(override, models.JavScrapeOverrideManualPrefix)
 		clearLinks = clearLinks.
 			Where("jav_id IS NOT NULL").
 			Where(`NOT EXISTS (
 				SELECT 1 FROM jav
 				WHERE jav.id = video_location.jav_id
 					AND UPPER(jav.code) = ?
-			)`, strings.ToUpper(overrideCode))
+			)`, overrideCode)
 	}
 	if err := clearLinks.UpdateColumn("jav_id", nil).Error; err != nil {
 		return fmt.Errorf("clear video location jav links: %w", err)
@@ -308,17 +310,6 @@ func (store *Store) ClearVideoCoverScreenshotNameIfMatch(ctx context.Context, vi
 		return fmt.Errorf("clear video cover screenshot: %w", err)
 	}
 	return nil
-}
-
-func javScrapeOverrideCode(override string) string {
-	override = strings.TrimSpace(override)
-	if strings.EqualFold(override, models.JavScrapeOverrideSkip) {
-		return ""
-	}
-	if strings.HasPrefix(strings.ToLower(override), models.JavScrapeOverrideManualPrefix) {
-		return strings.TrimSpace(override[len(models.JavScrapeOverrideManualPrefix):])
-	}
-	return override
 }
 
 // ClearVideoLocationJavIDForVideo clears one active scan target before a forced

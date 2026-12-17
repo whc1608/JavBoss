@@ -3,7 +3,8 @@ import test from 'node:test'
 import { browserUnavailable, openBrowser } from '../helpers/browser.js'
 
 const isDark = `document.documentElement.classList.contains('dark')`
-const selector = `document.getElementById('appearance-theme')`
+const themeGroup = `document.getElementById('appearance-theme')`
+const selector = `document.querySelector('#appearance-theme input:checked')`
 const options = { skip: browserUnavailable, timeout: 60000 }
 
 async function openAppearance({ evaluate, waitFor }) {
@@ -22,11 +23,7 @@ async function openAppearance({ evaluate, waitFor }) {
 }
 
 async function chooseTheme({ evaluate, waitFor }, preference, dark) {
-  await evaluate(`{
-    const select = ${selector};
-    select.value = ${JSON.stringify(preference)};
-    select.dispatchEvent(new Event('change', {bubbles: true}));
-  }`)
+  await evaluate(`${themeGroup}.querySelector('input[value="${preference}"]').click()`)
   await waitFor(`${isDark} === ${dark}`)
 }
 
@@ -35,6 +32,44 @@ async function emulateTheme({ command }, value) {
     features: [{ name: 'prefers-color-scheme', value }],
   })
 }
+
+test(
+  'initial page segments save immediately and restore the selection after a failed save',
+  options,
+  async (t) => {
+    const browser = await openBrowser(t, { cacheDir: 'node_modules/.vite-theme-test' })
+    const { origin, command, evaluate, waitFor } = browser
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html` })
+    await openAppearance(browser)
+    const group = `document.querySelector('[role="radiogroup"][aria-label="Initial Page"]')`
+    assert.equal(await evaluate(`${group}.querySelector('input:checked').value`), 'video')
+    await evaluate(`${group}.querySelector('input[value="jav"]').click()`)
+    await waitFor(`window.testStore.getState().config.initial_view_mode === 'jav'`)
+    assert.equal(
+      await evaluate(`(async () => (await (await fetch('/config')).json()).initial_view_mode)()`),
+      'jav'
+    )
+    await evaluate(`window.initialPageFetch = window.fetch;
+    window.fetch = (input, init) => String(input) === '/config' && init?.method === 'PATCH'
+      ? new Promise(resolve => { window.failInitialPageSave = () => resolve(Response.json({error_en: 'Initial page save failed'}, {status: 500})); })
+      : window.initialPageFetch(input, init);`)
+    await evaluate(`${group}.querySelector('input[value="video"]').click()`)
+    await waitFor('window.failInitialPageSave')
+    assert.equal(
+      await evaluate(`[...${group}.querySelectorAll('input')].every(input => input.disabled)`),
+      true
+    )
+    await evaluate('window.failInitialPageSave()')
+    await waitFor(
+      `${group}.querySelector('input:checked').value === 'jav' && !${group}.querySelector('input').disabled`
+    )
+    assert.match(
+      await evaluate(`${group}.closest('section').textContent`),
+      /Initial page save failed/
+    )
+    assert.equal(await evaluate('window.testStore.getState().config.initial_view_mode'), 'jav')
+  }
+)
 
 test(
   'appearance persists, follows the system only when selected, and themes MUI portals',
@@ -59,8 +94,14 @@ test(
       await evaluate(`getComputedStyle(document.body).backgroundColor`),
       'rgb(24, 24, 24)'
     )
-    assert.equal(await evaluate(`getComputedStyle(${selector}).backgroundColor`), 'rgb(24, 24, 24)')
-    assert.equal(await evaluate(`getComputedStyle(${selector}).color`), 'rgb(242, 242, 242)')
+    assert.equal(
+      await evaluate(`getComputedStyle(${selector}.nextElementSibling).backgroundColor`),
+      'rgb(30, 58, 95)'
+    )
+    assert.equal(
+      await evaluate(`getComputedStyle(${selector}.nextElementSibling).color`),
+      'rgb(147, 197, 253)'
+    )
     assert.equal(await evaluate(`getComputedStyle(document.documentElement).colorScheme`), 'dark')
     assert.equal(
       await evaluate(`document.querySelector('meta[name="theme-color"]').content`),
@@ -85,7 +126,10 @@ test(
       ),
       'rgb(59, 130, 246)'
     )
-    assert.equal(await evaluate(`getComputedStyle(${selector}).borderTopColor`), 'rgb(56, 56, 56)')
+    assert.equal(
+      await evaluate(`getComputedStyle(${themeGroup}).borderTopColor`),
+      'rgb(56, 56, 56)'
+    )
 
     await reloadPage()
     try {
@@ -153,8 +197,8 @@ test(
     await emulateTheme(browser, 'dark')
     assert.equal(await evaluate(isDark), false, 'explicit light ignores a dark system')
     assert.equal(
-      await evaluate(`getComputedStyle(${selector}).backgroundColor`),
-      'rgb(255, 255, 255)'
+      await evaluate(`getComputedStyle(${selector}.nextElementSibling).backgroundColor`),
+      'rgb(219, 234, 254)'
     )
     assert.equal(
       await evaluate(
@@ -334,13 +378,23 @@ test(
     }
     await evaluate(`document.querySelector('[aria-label="Close tag management"]').click()`)
     await evaluate(`window.testStore.getState().setJavSearchTerm('sample')`)
-    await waitFor(`document.querySelector('.filter-chip')`)
-    const chip = `document.querySelector('.filter-chip')`
-    assert.equal(await evaluate(`getComputedStyle(${chip}).backgroundColor`), 'rgb(30, 58, 95)')
-    assert.equal(await evaluate(`getComputedStyle(${chip}).borderTopColor`), 'rgb(59, 130, 246)')
-    assert.equal(await evaluate(`getComputedStyle(${chip}).color`), 'rgb(147, 197, 253)')
-    await evaluate(`${chip}.querySelector('.filter-chip__remove').click()`)
+    const removeSearch = `document.querySelector('button[aria-label="Remove filter Search: sample"]')`
+    const removeFavorite = `document.querySelector('button[aria-label="Remove filter Favorite group: Sample favorite"]')`
+    await waitFor(`${removeSearch} && ${removeFavorite}`)
+    assert.equal(await evaluate(`document.querySelectorAll('.filter-chip').length`), 2)
+    for (const remove of [removeSearch, removeFavorite]) {
+      const chip = `${remove}.closest('.filter-chip')`
+      assert.equal(await evaluate(`getComputedStyle(${chip}).backgroundColor`), 'rgb(30, 58, 95)')
+      assert.equal(await evaluate(`getComputedStyle(${chip}).borderTopColor`), 'rgb(59, 130, 246)')
+      assert.equal(await evaluate(`getComputedStyle(${chip}).color`), 'rgb(147, 197, 253)')
+    }
+    await evaluate(`${removeSearch}.click()`)
+    await waitFor(`!${removeSearch} && ${removeFavorite}`)
+    assert.equal(await evaluate('window.testStore.getState().javSearchTerm'), '')
+    assert.equal(await evaluate('window.testStore.getState().javFavoriteGroupId'), 1)
+    await evaluate(`${removeFavorite}.click()`)
     await waitFor(`!document.querySelector('.filter-chip')`)
+    assert.equal(await evaluate('window.testStore.getState().javFavoriteGroupId'), null)
     await openAppearance(browser)
     await chooseTheme(browser, 'light', false)
     await evaluate(`document.querySelector('[aria-label="Close global settings"]').click()`)
@@ -393,9 +447,12 @@ test(
     for (const label of ['Basic Settings', 'Web Player', 'Shortcuts']) {
       await waitFor(button(label))
       await evaluate(`${button(label)}.click()`)
-      await waitFor(`getComputedStyle(${button(label)}).backgroundColor === 'rgb(30, 58, 95)'`)
+      await waitFor(`${button(label)}.getAttribute('aria-selected') === 'true'`)
       assert.equal(await evaluate(`getComputedStyle(${button(label)}).color`), 'rgb(147, 197, 253)')
     }
+    assert.equal(await evaluate(`Boolean(${button('AI Translation')})`), false)
+    await evaluate(`${button('Tools')}.click()`)
+    await waitFor(`${button('AI Translation')}?.getAttribute('role') === 'tab'`)
     await evaluate(`${button('AI Translation')}.click()`)
     const section = `document.querySelector('[aria-labelledby="translation-service-heading"]')`
     await waitFor(`${section}?.querySelector('input[type="password"]')`)

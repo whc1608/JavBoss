@@ -6,6 +6,7 @@ import {
 } from '@/features/directories/api'
 import { zh } from '@/utils/i18n'
 import { directoryScopeResetState } from '@/state/model'
+import { directoryLibraryChanged, invalidateLibrary } from '@/query/libraryInvalidation'
 
 export function createDirectorySlice({ set, get, invalidateDirectoryScopedRequests }) {
   return {
@@ -14,13 +15,15 @@ export function createDirectorySlice({ set, get, invalidateDirectoryScopedReques
       try {
         const directories = await fetchDirectories()
         const active = directories.filter((d) => !d.is_delete)
+        const changed = directoryLibraryChanged(get().directories, active)
         set({ directories: active })
+        if (changed) invalidateLibrary()
       } catch (e) {
         console.error(zh('加载目录失败', 'Failed to load directories'), e)
       }
     },
-    createDirectory: async ({ path }) => {
-      const dir = await createDirectory({ path })
+    createDirectory: async (payload) => {
+      const dir = await createDirectory(payload)
       const next = dir && !dir.is_delete ? [...get().directories, dir] : get().directories
       invalidateDirectoryScopedRequests()
       set({ directories: next, ...directoryScopeResetState() })

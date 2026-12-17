@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test",
+    "test": "node --test --test-concurrency=2",
     "test:file": "node --test --test-concurrency=1",
     "test:name": "node --test --test-concurrency=1 --test-name-pattern",
     "preview": "vite preview --port 5173",
@@ -20,6 +20,7 @@
     "@emotion/styled": "^11.14.1",
     "@mui/icons-material": "^7.3.6",
     "@mui/material": "^7.3.6",
+    "@tanstack/react-virtual": "^3.14.34",
     "dompurify": "^3.4.17",
     "flv.js": "^1.6.2",
     "hls.js": "^1.7.4",

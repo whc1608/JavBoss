@@ -75,21 +75,6 @@ func avsoxMovieDetailURL(movie *avsoxAPIMovie) string {
 	return fmt.Sprintf("%s/%s/movie/%s", avsoxBaseURL, avsoxAPILanguage, url.PathEscape(movieID))
 }
 
-func findAvsoxAPISearchResult(results []avsoxAPIMovie, code string) *avsoxAPIMovie {
-	wantCode := normalizeAvsoxCodeForCompare(code)
-	for i := range results {
-		result := &results[i]
-		if normalizeAvsoxCodeForCompare(result.MovieFanHao) != wantCode {
-			continue
-		}
-		if strings.TrimSpace(result.MovieID) == "" {
-			continue
-		}
-		return result
-	}
-	return nil
-}
-
 func avsoxMovieInfoFromAPI(movie *avsoxAPIMovie) *metadata.JavInfo {
 	if movie == nil {
 		return nil
@@ -100,7 +85,7 @@ func avsoxMovieInfoFromAPI(movie *avsoxAPIMovie) *metadata.JavInfo {
 		Code:         strings.TrimSpace(movie.MovieFanHao),
 		ReleaseUnix:  parseutil.ParseDateUnix(movie.ReleaseDate),
 		DurationMin:  movie.Length,
-		CoverURL:     parseutil.FirstNonEmpty(movie.PosterLarge, movie.PosterSmall),
+		CoverURL:     parseutil.ResolveURL(avsoxBaseURL, parseutil.FirstNonEmpty(movie.PosterLarge, movie.PosterSmall)),
 		IsUncensored: &isUncensored,
 		Provider:     metadata.ProviderAvsox,
 	}

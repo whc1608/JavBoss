@@ -64,7 +64,6 @@ export async function saveJavSettings(draft, onWaterfallChange, tab) {
     javHideSeriesInput,
     javHideIdolsInput,
     javHideTagsInput,
-    javHideActionsInput,
     javFavoriteRatingShowFullInput,
     javWaterfallDefaultInput,
     idolPageSizeInput,
@@ -140,7 +139,6 @@ export async function saveJavSettings(draft, onWaterfallChange, tab) {
         jav_hide_series: Boolean(javHideSeriesInput),
         jav_hide_idols: Boolean(javHideIdolsInput),
         jav_hide_tags: Boolean(javHideTagsInput),
-        jav_hide_actions: Boolean(javHideActionsInput),
         jav_favorite_rating_show_full: Boolean(javFavoriteRatingShowFullInput),
         jav_waterfall_default: waterfallDefaults.jav,
         jav_sort: normalizedSort,
@@ -164,7 +162,6 @@ export async function saveJavSettings(draft, onWaterfallChange, tab) {
         idol_page_size: idolSize,
         idol_waterfall_default: waterfallDefaults.idol,
         idol_sort: normalizedIdolSort,
-        jav_idol_prefer_chinese_name: Boolean(javIdolPreferChineseNameInput),
       },
       state: {
         idolPageSize: idolSize,
@@ -193,8 +190,11 @@ export async function saveJavSettings(draft, onWaterfallChange, tab) {
         seriesPage: Math.min(seriesPage, Math.max(1, Math.ceil((seriesTotal || 0) / seriesSize))),
       },
     },
-    tag: {
-      config: { jav_tag_show_simplified: Boolean(javTagShowSimplifiedInput) },
+    general: {
+      config: {
+        jav_tag_show_simplified: Boolean(javTagShowSimplifiedInput),
+        jav_idol_prefer_chinese_name: Boolean(javIdolPreferChineseNameInput),
+      },
       state: {},
     },
   }
@@ -234,4 +234,11 @@ export async function saveTitleTranslationEnabled(enabled, target = 'title', aut
   const cfg = await updateConfig({ [key]: Boolean(enabled) })
   // Other switches may have saved while this response was in flight.
   useStore.setState((state) => ({ config: { ...state.config, [key]: cfg[key] } }))
+}
+
+export async function saveExternalLinkSettings(value) {
+  const config = await updateConfig({ jav_external_links: value })
+  useStore.setState((state) => ({
+    config: { ...state.config, jav_external_links: config.jav_external_links },
+  }))
 }

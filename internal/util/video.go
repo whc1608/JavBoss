@@ -3,7 +3,6 @@ package util
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,8 +14,6 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/h2non/filetype"
-
 	"javboss/internal/common"
 	"javboss/internal/common/logging"
 	"javboss/internal/models"
@@ -25,91 +22,10 @@ import (
 // VideoMetadata remains the probe API type; its persistent representation belongs to models.
 type VideoMetadata = models.MediaInfo
 
-// IsVideoCandidate reports whether a file should be passed to ffprobe for final
-// video-stream validation. Known video extensions are accepted as candidates so
-// uncommon or newer container signatures are not filtered out prematurely.
+// IsVideoCandidate checks only the filename extension, without accessing the file.
+// Candidates are validated for an actual video stream later by ffprobe.
 func IsVideoCandidate(path string) bool {
-	if hasVideoExtension(filepath.Ext(path)) {
-		return true
-	}
-	return IsVideo(path)
-}
-
-// IsVideo detects video content by inspecting the initial bytes and matching
-// known container signatures.
-func IsVideo(path string) bool {
-	ext := strings.ToLower(filepath.Ext(path))
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-
-	// filetype recommends at least 261 bytes. Read enough MPEG-TS packets to
-	// recognize transport streams by content even when the extension is incorrect
-	// (for example, a .mp4 file containing MPEG-TS data).
-	header := make([]byte, 4*204)
-	n, err := f.Read(header)
-	if n == 0 && err != nil {
-		return false
-	}
-	buf := header[:n]
-	if isMPEGTransportStreamHeader(buf) {
-		return true
-	}
-	if hasVideoExtension(ext) && isISOBMFFHeader(buf) {
-		return true
-	}
-	if isRealMediaExtension(ext) && isRealMediaHeader(buf) {
-		return true
-	}
-	kind, err := filetype.Match(buf)
-	if err != nil {
-		return false
-	}
-	if kind == filetype.Unknown {
-		return false
-	}
-	// Accept any MIME with top-level type "video"
-	return strings.HasPrefix(kind.MIME.Value, "video/") || kind.MIME.Type == "video"
-}
-
-func isMPEGTransportStreamHeader(buf []byte) bool {
-	const packetsToCheck = 4
-	layouts := []struct {
-		packetSize int
-		syncOffset int
-	}{
-		{packetSize: 188, syncOffset: 0},
-		{packetSize: 192, syncOffset: 4},
-		{packetSize: 192, syncOffset: 0},
-		{packetSize: 204, syncOffset: 0},
-	}
-	for _, layout := range layouts {
-		required := layout.syncOffset + (packetsToCheck-1)*layout.packetSize + 1
-		if len(buf) < required {
-			continue
-		}
-		matched := true
-		for packet := 0; packet < packetsToCheck; packet++ {
-			if buf[layout.syncOffset+packet*layout.packetSize] != 0x47 {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			return true
-		}
-	}
-	return false
-}
-
-func isISOBMFFHeader(buf []byte) bool {
-	if len(buf) < 12 || !bytes.Equal(buf[4:8], []byte("ftyp")) {
-		return false
-	}
-	boxSize := binary.BigEndian.Uint32(buf[:4])
-	return boxSize == 1 || boxSize >= 16
+	return hasVideoExtension(filepath.Ext(path))
 }
 
 func hasVideoExtension(ext string) bool {
@@ -138,19 +54,6 @@ func hasVideoExtension(ext string) bool {
 	}
 }
 
-func isRealMediaExtension(ext string) bool {
-	switch ext {
-	case ".rmvb", ".rm":
-		return true
-	default:
-		return false
-	}
-}
-
-func isRealMediaHeader(buf []byte) bool {
-	return bytes.HasPrefix(buf, []byte(".RMF"))
-}
-
 var (
 	ffprobeOnce sync.Once
 	ffprobePath string
@@ -169,7 +72,7 @@ func ResolveFFprobePath() (string, error) {
 }
 
 // ResolveFFmpegPath uses only the fixed image path in Docker. Native installations
-// use tool downloads, with a bundled executable also supported on macOS.
+// use the executable downloaded from Tools.
 // Release builds resolve paths only relative to the executable directory.
 func ResolveFFmpegPath() (string, error) {
 	return findFFmpegPath()
@@ -223,52 +126,31 @@ func findFFBinaryPathWithLookup(name string, lookup func(string) (string, error)
 		binName = name + ".exe"
 	}
 
+	relativePath := filepath.Join("internal", "bin", binName)
+	if name == "ffmpeg" {
+		relativePath = FFmpegToolRelativePath()
+	}
 	releaseMode := os.Getenv("JAVBOSS_BUILD_MODE") == "release"
 	if !releaseMode {
 		if wd, err := os.Getwd(); err == nil {
-			candidates = append(
-				candidates,
-				ffBinaryCandidatesForBase(wd, name, binName, runtime.GOOS, FFmpegToolRelativePath())...,
-			)
+			candidates = append(candidates, filepath.Join(wd, relativePath))
 		}
 	}
 	if execPath, err := os.Executable(); err == nil {
 		execDir := filepath.Dir(execPath)
-		candidates = append(
-			candidates,
-			ffBinaryCandidatesForBase(execDir, name, binName, runtime.GOOS, FFmpegToolRelativePath())...,
-		)
+		candidates = append(candidates, filepath.Join(execDir, relativePath))
 	} else if releaseMode {
 		return "", fmt.Errorf("resolve executable directory for %s: %w", name, err)
 	}
 	for _, candidate := range candidates {
-		if candidate == "" {
-			continue
-		}
 		if resolved, err := lookup(candidate); err == nil {
 			return resolved, nil
 		}
 	}
 	if name == "ffmpeg" {
-		if runtime.GOOS != "darwin" {
-			return "", fmt.Errorf("%s not found; download it from Tools to %s", name, filepath.ToSlash(FFmpegToolRelativePath()))
-		}
-		return "", fmt.Errorf("%s not found; use the release bundle at internal/bin/%s or download it from Tools to %s", name, binName, filepath.ToSlash(FFmpegToolRelativePath()))
+		return "", fmt.Errorf("%s not found; download it from Tools to %s", name, filepath.ToSlash(relativePath))
 	}
 	return "", fmt.Errorf("%s not found; place binary at internal/bin/%s", name, binName)
-}
-
-func ffBinaryCandidatesForBase(baseDir string, name string, binName string, goos string, ffmpegToolPath string) []string {
-	bundledPath := filepath.Join(baseDir, "internal", "bin", binName)
-	if name != "ffmpeg" {
-		return []string{bundledPath}
-	}
-
-	downloadedPath := filepath.Join(baseDir, ffmpegToolPath)
-	if goos == "darwin" {
-		return []string{bundledPath, downloadedPath}
-	}
-	return []string{downloadedPath}
 }
 
 // ProbeVideo extracts codec/resolution/fps/duration using ffprobe.
@@ -294,7 +176,7 @@ func ProbeVideoContext(ctx context.Context, path string) (*VideoMetadata, error)
 		"-v", "error",
 		"-print_format", "json",
 		"-show_entries", "stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,bit_rate",
-		"-show_entries", "format=duration,size,bit_rate,format_name",
+		"-show_entries", "format=duration,size,bit_rate,format_name:format_tags=major_brand",
 		path,
 	)
 	var stderr bytes.Buffer
@@ -342,6 +224,9 @@ type ffprobeResult struct {
 		Size       string `json:"size"`
 		BitRate    string `json:"bit_rate"`
 		FormatName string `json:"format_name"`
+		Tags       struct {
+			MajorBrand string `json:"major_brand"`
+		} `json:"tags"`
 	} `json:"format"`
 }
 
@@ -381,7 +266,7 @@ func parseFFprobeOutput(out []byte, path string) (*VideoMetadata, error) {
 		Codec:           strings.TrimSpace(video.CodecName),
 		VideoCodec:      strings.TrimSpace(video.CodecName),
 		FormatName:      normalizeFormatName(res.Format.FormatName),
-		Container:       detectContainer(res.Format.FormatName, path),
+		Container:       detectContainer(res.Format.FormatName, path, res.Format.Tags.MajorBrand),
 		Width:           video.Width,
 		Height:          video.Height,
 		FPS:             fps,
@@ -463,30 +348,52 @@ func normalizeFormatName(raw string) string {
 	return strings.ToLower(strings.TrimSpace(part))
 }
 
-func detectContainer(formatName, path string) string {
-	switch strings.ToLower(strings.TrimSpace(filepath.Ext(path))) {
-	case ".mp4", ".m4v":
-		return "mp4"
-	case ".mov":
+func detectContainer(formatName, path, brand string) string {
+	hint := strings.ToLower(strings.TrimPrefix(filepath.Ext(path), "."))
+	if normalizeFormatName(formatName) == "mov" && strings.TrimSpace(brand) == "qt" {
 		return "mov"
-	case ".webm":
-		return "webm"
-	case ".mkv":
-		return "mkv"
-	case ".avi":
-		return "avi"
-	case ".wmv":
-		return "wmv"
-	case ".flv":
-		return "flv"
-	case ".rmvb", ".rm":
-		return "rmvb"
-	case ".ts":
-		return "ts"
-	case ".m2ts", ".mts":
-		return "m2ts"
-	case ".mpg", ".mpeg":
-		return "mpeg"
 	}
-	return normalizeFormatName(formatName)
+	return probedContainer(formatName, hint)
+}
+
+// ffprobe reports shared demuxer names for several container families. Use
+// the hint only within that family, or when no format was recorded.
+func probedContainer(formatName, hint string) string {
+	format := normalizeFormatName(formatName)
+	switch format {
+	case "mov":
+		if hint == "mov" {
+			return "mov"
+		}
+		return "mp4"
+	case "matroska":
+		if hint == "webm" {
+			return "webm"
+		}
+		return "mkv"
+	case "mpegts":
+		if hint == "m2ts" || hint == "mts" {
+			return "m2ts"
+		}
+		return "ts"
+	case "asf":
+		if hint == "wmv" {
+			return "wmv"
+		}
+	case "rm":
+		return "rmvb"
+	case "":
+		switch hint {
+		case "m4v":
+			return "mp4"
+		case "mts":
+			return "m2ts"
+		case "mpg":
+			return "mpeg"
+		case "rm":
+			return "rmvb"
+		}
+		return hint
+	}
+	return format
 }

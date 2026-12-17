@@ -29,7 +29,6 @@ import (
 	"javboss/internal/jav/enrichment"
 	"javboss/internal/jav/scrape"
 	"javboss/internal/jav/translation"
-	"javboss/internal/models"
 	"javboss/internal/mpv"
 	"javboss/internal/update"
 	"javboss/internal/util"
@@ -210,10 +209,13 @@ func run() int {
 		Version: common.Version, Release: buildMode == "release", Container: common.ContainerMode(), Stop: stop})
 	allowLANAccess := configBool(runtimeCfg["allow_lan_access"]) && !common.ContainerMode()
 
-	var activeDirs []models.Directory
 	if dirs, err := store.ListDirectories(ctx); err == nil {
-		activeDirs = dirs
-		logger.Printf("directories configured: %d (启动时不自动扫描)", len(activeDirs))
+		for _, dir := range dirs {
+			if err := directory.RefreshDirectoryAvailability(ctx, store, dir); err != nil {
+				logger.Printf("check directory on startup failed id=%d path=%s err=%v", dir.ID, dir.Path, err)
+			}
+		}
+		logger.Printf("directories configured: %d (启动时不自动扫描)", len(dirs))
 	} else {
 		logger.Printf("list directories on startup failed: %v", err)
 	}
@@ -221,6 +223,11 @@ func run() int {
 	common.SetConfig(cfg)
 	dataDir := filepath.Dir(cfg.DatabasePath)
 	ffmpeg.Init(ctx, baseDir)
+
+	if err := store.RecoverScrapes(ctx); err != nil {
+		logger.Printf("recover scrape tasks: %v", err)
+		return 1
+	}
 
 	directory.Init(ctx, cfg.JavCoverDir)
 	translation.Init(ctx)
@@ -240,7 +247,7 @@ func run() int {
 
 	screenshot.Start(ctx, dataDir)
 	preview.Start(ctx, filepath.Join(dataDir, "cache", "previews"))
-	cover.Start(ctx, cfg.JavCoverDir)
+	cover.Start(ctx, cfg.JavCoverDir, store.GetJavCoverMetadata)
 	stream.Start(ctx, filepath.Join(dataDir, "cache", "streams"))
 	go func() {
 		timer := time.NewTimer(5 * time.Second)
@@ -252,14 +259,10 @@ func run() int {
 		case <-timer.C:
 			directory.StartAutomaticDirectoryScanScheduler(ctx, 30*time.Second)
 			download.Start(ctx)
-			enrichment.StartCensoredStudioEnrichment(ctx, time.Minute)
-			enrichment.StartCensoredSeriesEnrichment(ctx, time.Minute)
-			enrichment.StartCensoredIdolEnrichment(ctx, time.Minute)
-			enrichment.StartUncensoredStudioEnrichment(ctx, time.Minute)
-			enrichment.StartUncensoredSeriesEnrichment(ctx, time.Minute)
-			enrichment.StartUncensoredIdolEnrichment(ctx, time.Minute)
 			enrichment.StartIdolProfileEnrichment(ctx, time.Minute)
+			// 本地新增了 JavDB 评分补齐，上游新增了偶像头像补齐，两者都保留。
 			enrichment.StartJavRatingEnrichment(ctx, time.Minute)
+			enrichment.StartIdolAvatarEnrichment(ctx, time.Minute)
 		}
 	}()
 
@@ -374,6 +377,7 @@ func applyRuntimeConfig(ctx context.Context) map[string]string {
 		return nil
 	}
 	util.SetProxySettings(cfg["proxy_mode"], cfg["proxy_host"], cfg["proxy_port"])
+	scrape.ApplyProviderBaseURLConfig(cfg)
 	return cfg
 }
 

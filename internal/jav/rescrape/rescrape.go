@@ -18,6 +18,7 @@ import (
 	"javboss/internal/jav/scrape"
 	"javboss/internal/jav/scrape/cover"
 	"javboss/internal/models"
+	"javboss/internal/util"
 )
 
 const lowResCoverWidth = 480
@@ -25,7 +26,7 @@ const lowResCoverWidth = 480
 type Dependencies struct {
 	Store       *dbpkg.Store
 	CoverDir    string
-	ResolveInfo func(context.Context, []string, []string) (*scrape.JavInfo, error)
+	ResolveInfo func(context.Context, util.JavCodeCandidates) (*scrape.JavInfo, error)
 	Download    func(context.Context, string, string, string) error
 }
 
@@ -101,7 +102,7 @@ func Run(ctx context.Context, deps Dependencies, progress func(done, total int))
 		}
 		code := strings.ToUpper(strings.TrimSpace(item.Code))
 		scrapeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		info, err := deps.ResolveInfo(scrapeCtx, []string{code}, []string{code})
+		info, err := deps.ResolveInfo(scrapeCtx, util.JavCodeCandidates{Censored: []string{code}, Uncensored: []string{code}})
 		cancel()
 		if err != nil || info == nil || !strings.EqualFold(strings.TrimSpace(info.Code), code) {
 			stats.ScrapeFailed++
@@ -157,7 +158,23 @@ func FillMissingMetadata(ctx context.Context, store *dbpkg.Store, item *models.J
 		changed = true
 	}
 	if item.SeriesID == nil && strings.TrimSpace(info.Series) != "" {
-		if _, err := store.UpdateJavSeriesIfMissing(ctx, item.ID, info.Series); err != nil {
+		// 上游把 series 写入改成接收 JavEnrichmentItem，内部用 sameMovie
+		// （比对 code + release_unix）确认记录没被并发改动。
+		// 上面的 UpdateJav 可能刚把 release_unix 写进库，快照必须用更新后的值，
+		// 否则校验失败、series 静默丢失。
+		releaseUnix := item.ReleaseUnix
+		if updates.ReleaseUnix != nil {
+			releaseUnix = *updates.ReleaseUnix
+		}
+		enrichItem := dbpkg.JavEnrichmentItem{
+			ID:           item.ID,
+			Code:         item.Code,
+			ReleaseUnix:  releaseUnix,
+			StudioID:     item.StudioID,
+			SeriesID:     item.SeriesID,
+			IsUncensored: item.IsUncensored,
+		}
+		if _, err := store.UpdateJavSeriesIfMissing(ctx, enrichItem, info.Series); err != nil {
 			return changed, fmt.Errorf("update series id=%d: %w", item.ID, err)
 		}
 		changed = true

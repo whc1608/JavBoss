@@ -1,19 +1,12 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import UncensoredBadge from '@/features/jav/components/UncensoredBadge'
+import { useState } from 'react'
 import Tooltip from '@/shared/ui/Tooltip'
 import CropRoundedIcon from '@mui/icons-material/CropRounded'
-import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import JavCoverCropModal from '@/features/jav/components/JavCoverCropModal'
 import useJavItemActions from '@/features/jav/hooks/useJavItemActions'
-import useSimilarIncludeLocal from '@/features/jav/hooks/useSimilarIncludeLocal'
-import { fetchJavSimilar, fetchJavSimilarFresh, resolveJavByCode } from '@/features/jav/api'
-import { JavDetailNavigationContext } from '@/navigation/javDetailNavigation'
-import { getErrorMessage } from '@/utils/errors'
 import { JavCoverImage, IdolTagList, JavTagList } from '@/features/jav/components/JavCardTags'
 import { zh } from '@/utils/i18n'
-import { getJavDisplayTitle } from '@/utils/jav'
-import { preferChineseTitle } from '@/features/jav/titleTranslation'
-import { useStore } from '@/store'
-import { Rating, Popper, IconButton, ClickAwayListener } from '@mui/material'
+import { Rating, Popper } from '@mui/material'
 import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import FavoriteBorderRoundedIcon from '@mui/icons-material/FavoriteBorderRounded'
 import RemoveCircleOutlineRoundedIcon from '@mui/icons-material/RemoveCircleOutlineRounded'
@@ -24,215 +17,22 @@ import LinkRoundedIcon from '@mui/icons-material/LinkRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import SearchIcon from '@mui/icons-material/Search'
-import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
-import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
-import PlayArrowIcon from '@mui/icons-material/PlayArrow'
+import OpenInNewIcon from '@mui/icons-material/OpenInNew'
 import { ReleaseIcon, DurationIcon } from '@/features/jav/components/JavMetadataIcons'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
+import SmartDisplayOutlinedIcon from '@mui/icons-material/SmartDisplayOutlined'
 import CollectionsBookmarkOutlinedIcon from '@mui/icons-material/CollectionsBookmarkOutlined'
 import { StudioCard } from '@/features/jav/components/JavStudioView'
 import { SeriesCard } from '@/features/jav/components/JavSeriesView'
 import { IdolCard } from '@/features/jav/components/JavIdolGrid'
 import { MovieEdit } from '@mui/icons-material'
-import VideoLibraryOutlinedIcon from '@mui/icons-material/VideoLibraryOutlined'
 import { JavItemEditors } from '@/features/jav/components/JavItemEditors'
 import WatchTimeIcons from '@/features/playback/components/WatchTimeIcons'
-
-function normalizeRatingCode(value) {
-  return String(value || '')
-    .trim()
-    .toUpperCase()
-    .replace(/[_ ]+/g, '-')
-}
-
-function similarDayKey() {
-  const now = new Date()
-  return `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()}`
-}
-
-const similarBatchSize = 5
 
 export default function JavCard(props) {
   const { portrait = false, highSaturationTags = true } = props
   const [coverCropEditorOpen, setCoverCropEditorOpen] = useState(false)
-  const openJavDetail = useContext(JavDetailNavigationContext)
-  const translateTitle = useStore((state) => preferChineseTitle(state.config))
-  const [similarAnchorEl, setSimilarAnchorEl] = useState(null)
-  const [similarItems, setSimilarItems] = useState(null)
-  const [similarJlRatings, setSimilarJlRatings] = useState({})
-  const [similarNote, setSimilarNote] = useState('')
-  const [similarPage, setSimilarPage] = useState(0)
-  const [similarIncludeLocal] = useSimilarIncludeLocal()
-  const [similarLoading, setSimilarLoading] = useState(false)
-  const [similarError, setSimilarError] = useState('')
-  const similarCloseTimerRef = useRef(null)
-  const similarRequestRef = useRef(0)
-  const similarCacheRef = useRef(new Map())
-  const clearSimilarCloseTimer = () => {
-    if (similarCloseTimerRef.current) {
-      window.clearTimeout(similarCloseTimerRef.current)
-      similarCloseTimerRef.current = null
-    }
-  }
-  const scheduleSimilarClose = () => {
-    clearSimilarCloseTimer()
-    similarCloseTimerRef.current = window.setTimeout(() => {
-      setSimilarAnchorEl(null)
-    }, 250)
-  }
-  const mergeJlRatings = (items, requestSeq) => {
-    const codes = items.map((row) => normalizeRatingCode(row?.code)).filter(Boolean)
-    const bridge = typeof window === 'undefined' ? null : window.__JAVBOSS_ONLINE_BRIDGE__
-    if (!codes.length || typeof bridge?.fetchJavLibraryRatings !== 'function') return
-    bridge
-      .fetchJavLibraryRatings(codes)
-      .then((ratings) => {
-        if (similarRequestRef.current !== requestSeq) return
-        if (ratings && typeof ratings === 'object') {
-          setSimilarJlRatings(ratings)
-        }
-      })
-      .catch(() => {})
-  }
-  const mergeExternalVideos = (items, requestSeq) => {
-    const bridge = typeof window === 'undefined' ? null : window.__JAVBOSS_ONLINE_BRIDGE__
-    const code = normalizeRatingCode(props.item?.code)
-    if (!code || typeof bridge?.fetchRelatedVideos !== 'function') return
-    bridge
-      .fetchRelatedVideos(code)
-      .then((rows) => {
-        if (similarRequestRef.current !== requestSeq) return
-        if (!Array.isArray(rows) || !rows.length) return
-        const known = new Set(items.map((row) => normalizeRatingCode(row?.code)))
-        const extra = []
-        for (const row of rows) {
-          const rowCode = normalizeRatingCode(row?.code)
-          if (!rowCode || known.has(rowCode)) continue
-          known.add(rowCode)
-          extra.push({
-            id: 0,
-            code: rowCode.toUpperCase(),
-            title: row.title || '',
-            zh_title: '',
-            rating: 0,
-            favorite_rating: 0,
-            cover_url: row.cover || '',
-            external: true,
-          })
-          if (extra.length >= 3) break
-        }
-        if (!extra.length) return
-        setSimilarItems([...items, ...extra])
-      })
-      .catch(() => {})
-  }
-  const loadSimilar = async (includeLocal, { refresh = false } = {}) => {
-    const javID = Number(props.item?.id)
-    if (!Number.isFinite(javID) || javID <= 0) return
-    const cacheKey = `${javID}:${includeLocal ? 1 : 0}:${similarDayKey()}`
-    if (!refresh) {
-      const cached = similarCacheRef.current.get(cacheKey)
-      if (cached) {
-        const requestSeq = (similarRequestRef.current += 1)
-        setSimilarError('')
-        setSimilarLoading(false)
-        setSimilarItems(cached.items)
-        setSimilarNote(cached.note || '')
-        mergeJlRatings(cached.items, requestSeq)
-        mergeExternalVideos(cached.items, requestSeq)
-        return
-      }
-    }
-    const requestSeq = (similarRequestRef.current += 1)
-    setSimilarLoading(true)
-    setSimilarError('')
-    setSimilarNote('')
-    setSimilarJlRatings({})
-    let items = []
-    let stale = false
-    let note = ''
-    const controller = typeof AbortController === 'function' ? new AbortController() : null
-    const timer = controller ? window.setTimeout(() => controller.abort(), 16000) : null
-    try {
-      try {
-        const data = await fetchJavSimilarFresh(javID, {
-          includeLocal,
-          refresh,
-          signal: controller?.signal,
-        })
-        items = Array.isArray(data?.items) ? data.items : []
-        stale = Boolean(data?.stale) || Boolean(data?.error)
-        note = String(data?.note || '')
-      } catch {
-        const data = await fetchJavSimilar(javID, { includeLocal })
-        items = Array.isArray(data?.items) ? data.items : []
-        stale = true
-        note = zh(
-          '线上推荐暂不可用，已显示本地推荐',
-          'Online recommendations unavailable, showing local picks'
-        )
-      }
-      if (similarRequestRef.current !== requestSeq) return
-      setSimilarItems(items)
-      setSimilarNote(note)
-      similarCacheRef.current.set(cacheKey, { items, stale, note })
-      mergeJlRatings(items, requestSeq)
-      mergeExternalVideos(items, requestSeq)
-    } catch (error) {
-      if (similarRequestRef.current !== requestSeq) return
-      setSimilarItems([])
-      setSimilarError(getErrorMessage(error))
-    } finally {
-      if (timer) window.clearTimeout(timer)
-      if (similarRequestRef.current === requestSeq) setSimilarLoading(false)
-    }
-  }
-  const handleToggleSimilar = async (event) => {
-    event.stopPropagation()
-    clearSimilarCloseTimer()
-    if (similarAnchorEl) {
-      setSimilarAnchorEl(null)
-      return
-    }
-    setSimilarAnchorEl(event.currentTarget)
-    if (similarLoading) return
-    await loadSimilar(similarIncludeLocal)
-  }
-  const similarSortedItems = useMemo(() => {
-    const list = Array.isArray(similarItems) ? [...similarItems] : []
-    const ratingOf = (row) => {
-      const jlRating = similarJlRatings[normalizeRatingCode(row?.code)]
-      if (Number.isFinite(jlRating)) return jlRating
-      return Number(row?.rating) || 0
-    }
-    return list.sort(
-      (left, right) =>
-        ratingOf(right) - ratingOf(left) ||
-        (Number(right?.favorite_rating) || 0) - (Number(left?.favorite_rating) || 0)
-    )
-  }, [similarItems, similarJlRatings])
-  // Recommendation rows page five at a time; reaching the end wraps around so
-  // "refresh" never dead-ends on a short last page.
-  const similarPageCount = Math.max(1, Math.ceil(similarSortedItems.length / similarBatchSize))
-  const similarDisplayItems = useMemo(() => {
-    const total = similarSortedItems.length
-    if (!total) return []
-    const start = ((similarPage % similarPageCount) * similarBatchSize) % total
-    const size = Math.min(similarBatchSize, total)
-    const rows = []
-    for (let index = 0; index < size; index += 1) {
-      rows.push(similarSortedItems[(start + index) % total])
-    }
-    return rows
-  }, [similarSortedItems, similarPage, similarPageCount])
-  const handleNextSimilarBatch = () => {
-    if (similarLoading || similarPageCount <= 1) return
-    setSimilarPage((page) => (page + 1) % similarPageCount)
-  }
-  useEffect(() => {
-    setSimilarPage(0)
-  }, [similarItems])
   const coverButtonSizeClassName = portrait ? 'h-7 w-7' : 'h-8 w-8'
   const coverSmallButtonSizeClassName = portrait ? 'h-6 w-6' : 'h-7 w-7'
   const favoriteRatingIconSize = portrait ? 18 : 21
@@ -320,11 +120,10 @@ export default function JavCard(props) {
     tagMaxRows,
     buildTagFilterHref,
     onTagClick,
+    handleOpenEditor,
     hideActions,
     openFileLabel,
     handleOpenFile,
-    handleOpenEditor,
-    handleOpenVideoManager,
   } = model
   const videoCount = Array.isArray(item?.videos) ? item.videos.length : 0
   const metadataTextClassName = portrait ? 'text-[11px] leading-4 tracking-tight' : 'text-xs'
@@ -371,7 +170,7 @@ export default function JavCard(props) {
         style={portrait ? { containerType: 'inline-size' } : undefined}
       >
         <div
-          className="card-hover-scope group relative shrink-0 overflow-hidden bg-white dark:bg-ui-surface"
+          className={`card-hover-scope group relative shrink-0 overflow-hidden bg-white dark:bg-ui-surface ${favoriteRatingEditing ? 'jav-card-rating-editing' : ''}`}
           style={{ aspectRatio: portrait ? `100 / ${coverAspectPercent}` : '800 / 538' }}
         >
           {cover ? (
@@ -388,11 +187,11 @@ export default function JavCard(props) {
           )}
           <button
             type="button"
-            className="card-modal-trigger absolute inset-0 z-[1] cursor-pointer"
+            className="jav-card-cover-action card-modal-trigger absolute inset-0 z-[1] cursor-pointer"
             onClick={handleOpenDetail}
             aria-label={zh(`查看 ${code || 'JAV'} 详情`, `View ${code || 'JAV'} details`)}
           />
-          <div className="card-hover-focus-visible pointer-events-none absolute inset-0 z-[2] flex items-center justify-center bg-black/0 text-white opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="jav-card-cover-action card-hover-focus-visible pointer-events-none absolute inset-0 z-[2] flex items-center justify-center bg-black/0 text-white opacity-0 transition-opacity group-hover:opacity-100">
             <button
               onClick={handlePlay}
               disabled={!canPlay}
@@ -522,7 +321,7 @@ export default function JavCard(props) {
                     event.stopPropagation()
                     onToggleSelect(item)
                   }}
-                  className={`card-hover-focus-visible flex ${coverSmallButtonSizeClassName} shrink-0 items-center justify-center rounded-full bg-black/65 shadow-lg shadow-black/40 transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-60 [@media(hover:none)]:opacity-100 ${
+                  className={`jav-card-cover-action card-hover-focus-visible flex ${coverSmallButtonSizeClassName} shrink-0 items-center justify-center rounded-full bg-black/65 shadow-lg shadow-black/40 transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-60 [@media(hover:none)]:opacity-100 ${
                     checked
                       ? 'text-sky-300 opacity-100'
                       : 'text-white opacity-0 group-hover:opacity-100'
@@ -538,15 +337,23 @@ export default function JavCard(props) {
             ) : null}
           </div>
           {externalLinks.length > 0 ? (
-            <div className="card-hover-focus-visible group/external-links absolute bottom-2 left-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
-              <button
-                type="button"
-                aria-label={zh('外部链接', 'External links')}
-                className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
+            <div className="jav-card-cover-action card-hover-focus-visible group/external-links absolute bottom-2 left-2 right-2 z-10 flex max-w-[calc(100%-1rem)] items-center opacity-0 transition-opacity group-hover:opacity-100">
+              {portrait ? (
+                <button
+                  type="button"
+                  aria-label={zh('外部链接', 'External links')}
+                  className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
+                >
+                  <LinkRoundedIcon sx={{ fontSize: 16 }} />
+                </button>
+              ) : null}
+              <div
+                className={
+                  portrait
+                    ? 'pointer-events-none invisible absolute bottom-full left-0 flex w-max max-w-full flex-wrap items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible'
+                    : 'flex flex-wrap items-center gap-1.5'
+                }
               >
-                <LinkRoundedIcon sx={{ fontSize: 16 }} />
-              </button>
-              <div className="pointer-events-none invisible absolute bottom-full left-0 flex w-max items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible">
                 {externalLinks.map((site) => (
                   <Tooltip
                     key={site.key}
@@ -565,7 +372,7 @@ export default function JavCard(props) {
                       <img
                         src={site.icon}
                         alt={site.name}
-                        className={`${portrait ? (site.key === 'javmenu' ? 'h-4 w-4' : 'h-3.5 w-3.5') : site.key === 'javmenu' ? 'h-5 w-5' : 'h-4 w-4'} ${site.loading ? 'animate-pulse' : ''}`}
+                        className={`object-contain ${portrait ? (site.key === 'javmenu' ? 'h-4 w-4' : 'h-3.5 w-3.5') : site.key === 'javmenu' ? 'h-5 w-5' : 'h-4 w-4'} ${site.loading ? 'animate-pulse' : ''}`}
                         loading="lazy"
                       />
                     </a>
@@ -574,35 +381,50 @@ export default function JavCard(props) {
               </div>
             </div>
           ) : null}
-          <button
-            type="button"
-            className={`card-modal-trigger card-hover-focus-visible absolute top-2 z-10 flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/65 text-white opacity-0 shadow-lg shadow-black/40 transition hover:bg-black/80 group-hover:opacity-100 ${portrait ? 'right-10' : 'right-12'}`}
-            title={zh('编辑自定义标签', 'Edit custom tags')}
-            aria-label={zh('编辑自定义标签', 'Edit custom tags')}
-            onClick={handleOpenCustomTags}
-          >
-            <LocalOfferOutlinedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
-          </button>
-          <button
-            type="button"
-            className={`card-modal-trigger card-hover-focus-visible absolute right-2 top-2 z-10 flex ${coverButtonSizeClassName} items-center justify-center rounded-full shadow-lg shadow-black/40 transition ${
-              favoriteCount > 0
-                ? 'bg-amber-400 text-amber-950 hover:bg-amber-300'
-                : 'bg-black/65 text-white opacity-0 hover:bg-black/80 group-hover:opacity-100'
-            }`}
-            title={zh('加入作品收藏夹', 'Add to JAV favorite groups')}
-            aria-label={zh('加入作品收藏夹', 'Add to JAV favorite groups')}
-            onClick={handleOpenJavFavorites}
-          >
-            {favoriteCount > 0 ? (
-              <StarRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
-            ) : (
-              <StarBorderRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
-            )}
-          </button>
+          {/* 本地新增：hideActions 可隐藏封面上的编辑/标签/收藏按钮组 */}
+          {!hideActions ? (
+            <>
+              <Tooltip title={zh('编辑 JAV', 'Edit JAV')}>
+                <button
+                  type="button"
+                  className={`jav-card-cover-action card-modal-trigger card-hover-focus-visible absolute top-2 z-10 flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/65 text-white opacity-0 shadow-lg shadow-black/40 transition hover:bg-black/80 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${portrait ? 'jav-card-portrait-cover-action jav-card-cover-edit right-[4.5rem]' : 'right-[5.5rem]'}`}
+                  aria-label={zh('编辑 JAV', 'Edit JAV')}
+                  onClick={handleOpenEditor}
+                >
+                  <MovieEdit sx={{ fontSize: portrait ? 16 : 18 }} />
+                </button>
+              </Tooltip>
+              <button
+                type="button"
+                className={`jav-card-cover-action card-modal-trigger card-hover-focus-visible absolute top-2 z-10 flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/65 text-white opacity-0 shadow-lg shadow-black/40 transition hover:bg-black/80 group-hover:opacity-100 ${portrait ? 'jav-card-portrait-cover-action jav-card-cover-tags right-10' : 'right-12'}`}
+                title={zh('编辑自定义标签', 'Edit custom tags')}
+                aria-label={zh('编辑自定义标签', 'Edit custom tags')}
+                onClick={handleOpenCustomTags}
+              >
+                <LocalOfferOutlinedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
+              </button>
+              <button
+                type="button"
+                className={`jav-card-cover-action card-modal-trigger card-hover-focus-visible absolute right-2 top-2 z-10 flex ${portrait ? 'jav-card-portrait-cover-action' : ''} ${coverButtonSizeClassName} items-center justify-center rounded-full shadow-lg shadow-black/40 transition ${
+                  favoriteCount > 0
+                    ? 'bg-amber-400 text-amber-950 hover:bg-amber-300'
+                    : 'bg-black/65 text-white opacity-0 hover:bg-black/80 group-hover:opacity-100'
+                }`}
+                title={zh('加入作品收藏夹', 'Add to JAV favorite groups')}
+                aria-label={zh('加入作品收藏夹', 'Add to JAV favorite groups')}
+                onClick={handleOpenJavFavorites}
+              >
+                {favoriteCount > 0 ? (
+                  <StarRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
+                ) : (
+                  <StarBorderRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
+                )}
+              </button>
+            </>
+          ) : null}
           {cover || canOpen ? (
             <div
-              className={`card-hover-focus-visible absolute bottom-2 right-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100 ${portrait ? 'gap-1' : 'gap-2'}`}
+              className={`jav-card-cover-action card-hover-focus-visible absolute bottom-2 right-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100 ${portrait ? 'gap-1' : 'gap-2'}`}
             >
               {portrait && cover && item?.id ? (
                 <button
@@ -644,40 +466,21 @@ export default function JavCard(props) {
                   fontSize="inherit"
                 />
               </button>
+              {/* 本地新增：用系统默认程序打开视频文件 */}
               {handleOpenFile ? (
                 <Tooltip title={openFileLabel || zh('用默认程序打开', 'Open with default app')}>
                   <button
                     type="button"
                     onClick={handleOpenFile}
-                    disabled={!canOpen}
-                    title={openFileLabel || zh('用默认程序打开', 'Open with default app')}
                     aria-label={openFileLabel || zh('用默认程序打开', 'Open with default app')}
-                    className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full text-white shadow-lg shadow-black/60 ${
-                      canOpen ? 'bg-black/70 hover:bg-black/85' : 'cursor-not-allowed bg-black/30'
-                    }`}
+                    className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 hover:bg-black/85`}
                   >
-                    <PlayArrowIcon
+                    <OpenInNewIcon
                       className={`text-white ${portrait ? 'h-4 w-4' : 'h-5 w-5'}`}
                       fontSize="inherit"
                     />
                   </button>
                 </Tooltip>
-              ) : null}
-              {item?.id ? (
-                <button
-                  type="button"
-                  onClick={handleToggleSimilar}
-                  onMouseEnter={clearSimilarCloseTimer}
-                  onMouseLeave={scheduleSimilarClose}
-                  title={zh('相似推荐', 'Similar recommendations')}
-                  aria-label={zh('相似推荐', 'Similar recommendations')}
-                  className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 hover:bg-black/85`}
-                >
-                  <AutoAwesomeRoundedIcon
-                    className={`text-white ${portrait ? 'h-4 w-4' : 'h-5 w-5'}`}
-                    fontSize="inherit"
-                  />
-                </button>
               ) : null}
             </div>
           ) : null}
@@ -688,23 +491,44 @@ export default function JavCard(props) {
             title={titleText}
             style={titleClampStyle}
           >
-            {codeText ? (
-              <span className="font-semibold text-gray-800 dark:text-ui-text">{codeText}</span>
+            {codeText || item?.is_uncensored === true || videoCount > 1 ? (
+              <>
+                <span className="inline-flex items-center gap-1 align-baseline">
+                  {codeText ? (
+                    <span className="font-semibold text-gray-800 [text-box:trim-both_cap_alphabetic] dark:text-ui-text">
+                      {codeText}
+                    </span>
+                  ) : null}
+                  {item?.is_uncensored === true ? <UncensoredBadge portrait={portrait} /> : null}
+                  {videoCount > 1 ? (
+                    <span
+                      role="img"
+                      aria-label={zh(`${videoCount} 个视频`, `${videoCount} videos`)}
+                      title={zh(`${videoCount} 个视频`, `${videoCount} videos`)}
+                      className="inline-flex items-center gap-0.5 whitespace-nowrap rounded bg-slate-700 px-1 py-0.5 text-[10px] font-medium leading-none text-white"
+                    >
+                      <SmartDisplayOutlinedIcon sx={{ fontSize: 12 }} />
+                      <span aria-hidden="true" className="[text-box:trim-both_cap_alphabetic]">
+                        {videoCount}
+                      </span>
+                    </span>
+                  ) : null}
+                </span>{' '}
+              </>
             ) : null}
-            {codeText ? ' ' : null}
             <span className="font-medium text-gray-800 dark:text-ui-text">{mainTitle}</span>
           </div>
           <div
-            className={`flex min-w-0 items-center text-gray-600 dark:text-ui-secondary ${metadataTextClassName} ${portrait ? '-my-0.5 gap-px' : 'gap-2'}`}
+            className={`flex min-w-0 items-center text-gray-600 dark:text-ui-secondary ${metadataTextClassName} ${portrait ? 'jav-card-portrait-timing -my-0.5' : 'gap-2'}`}
           >
             <div
-              className={`flex min-w-0 flex-1 flex-nowrap items-center overflow-hidden ${portrait ? 'gap-x-1.5' : 'gap-x-3'}`}
+              className={`flex min-w-0 flex-1 items-center ${portrait ? 'flex-wrap gap-x-1.5' : 'gap-x-3 overflow-hidden'}`}
             >
               <span
                 className={`inline-flex shrink-0 items-center ${portrait ? 'gap-px' : 'gap-1'}`}
               >
                 <Tooltip title={zh('发行日期', 'Release date')} arrow>
-                  <span className={`inline-flex ${portrait ? 'jav-card-release-icon' : ''}`}>
+                  <span className="inline-flex">
                     <ReleaseIcon compact={portrait} />
                   </span>
                 </Tooltip>
@@ -714,7 +538,7 @@ export default function JavCard(props) {
                 className={`inline-flex shrink-0 items-center ${portrait ? 'gap-px' : 'gap-1'}`}
               >
                 <Tooltip title={zh('时长', 'Duration')} arrow>
-                  <span className={`inline-flex ${portrait ? 'jav-card-duration-icon' : ''}`}>
+                  <span className="inline-flex">
                     <DurationIcon compact={portrait} />
                   </span>
                 </Tooltip>
@@ -834,277 +658,6 @@ export default function JavCard(props) {
               ) : null}
             </div>
           </Popper>
-          <Popper
-            open={Boolean(similarAnchorEl)}
-            anchorEl={similarAnchorEl}
-            placement="left-end"
-            className="z-[1400]"
-            modifiers={[
-              {
-                name: 'offset',
-                options: {
-                  offset: [0, 8],
-                },
-              },
-            ]}
-          >
-            <ClickAwayListener onClickAway={() => setSimilarAnchorEl(null)}>
-              <div
-                className="w-[320px] rounded-lg border border-gray-200 bg-white p-2 shadow-xl"
-                onMouseEnter={clearSimilarCloseTimer}
-                onMouseLeave={scheduleSimilarClose}
-              >
-                <div className="mb-1 flex items-center justify-between gap-2 px-1">
-                  <span className="shrink-0 text-xs font-semibold text-gray-600">
-                    {zh('相似推荐', 'Similar recommendations')}
-                  </span>
-                  <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-gray-400">
-                    {similarPage > 0 ? (
-                      <button
-                        type="button"
-                        className="flex items-center gap-0.5 text-blue-600 hover:underline disabled:opacity-50"
-                        disabled={similarLoading}
-                        onClick={() => setSimilarPage(0)}
-                      >
-                        <RestartAltRoundedIcon sx={{ fontSize: 13 }} />
-                        {zh('还原', 'Reset')}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="flex items-center gap-0.5 text-blue-600 hover:underline disabled:opacity-50"
-                      disabled={similarLoading || similarPageCount <= 1}
-                      onClick={handleNextSimilarBatch}
-                    >
-                      <RefreshRoundedIcon sx={{ fontSize: 13 }} />
-                      {zh('刷新', 'Refresh')}
-                    </button>
-                    {similarPageCount > 1 ? (
-                      <span className="tabular-nums">
-                        {similarPage + 1}/{similarPageCount}
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-                {similarNote ? (
-                  <div className="mb-1 px-1 text-[11px] leading-4 text-amber-600">
-                    {similarNote}
-                  </div>
-                ) : null}
-                {similarLoading ? (
-                  <div className="px-1 py-3 text-center text-xs text-gray-500">
-                    {zh('正在加载推荐…', 'Loading recommendations…')}
-                  </div>
-                ) : similarError ? (
-                  <div className="px-1 py-3 text-center text-xs text-red-500">{similarError}</div>
-                ) : similarDisplayItems.length > 0 ? (
-                  <div className="flex flex-col">
-                    {similarDisplayItems.map((row, rowIndex) => {
-                      const encodedCode = row.code ? encodeURIComponent(row.code.trim()) : ''
-                      const javdbHref = encodedCode
-                        ? `https://javdb.com/search?q=${encodedCode}&f=all`
-                        : ''
-                      const javlibraryHref = encodedCode
-                        ? `https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=${encodedCode}`
-                        : ''
-                      const storedJlRating =
-                        Number(row.jl_rating) > 0 ? Number(row.jl_rating) : null
-                      const cachedJlRating = similarJlRatings[normalizeRatingCode(row.code)]
-                      const jlRating = storedJlRating ?? cachedJlRating
-                      const hasJlRating = Number.isFinite(jlRating) && jlRating !== null
-                      const displayRating = hasJlRating
-                        ? jlRating
-                        : Number(row.rating) > 0
-                          ? Number(row.rating)
-                          : 0
-                      const hasItem = Number(row.id) > 0
-                      const isExternal = Boolean(row.external)
-                      const externalCover = String(row.cover_url || '')
-                      const proxiedCover =
-                        externalCover && !isExternal
-                          ? `/javrelated/cover?url=${encodeURIComponent(externalCover)}`
-                          : ''
-                      const localCover = `/jav/${encodeURIComponent(row.code)}/cover`
-                      const coverSrc = isExternal ? externalCover : proxiedCover || localCover
-                      const coverFallback = isExternal ? '' : localCover
-                      const openSimilarRow = async () => {
-                        setSimilarAnchorEl(null)
-                        if (hasItem) {
-                          openJavDetail?.({ id: row.id }, { cache: false })
-                          return
-                        }
-                        if (!row.code) {
-                          if (javdbHref) {
-                            window.open(javdbHref, '_blank', 'noopener,noreferrer')
-                          }
-                          return
-                        }
-                        try {
-                          const resolved = await resolveJavByCode({
-                            code: row.code,
-                            title: row.title,
-                            zh_title: row.zh_title,
-                            rating: row.rating,
-                            cover_url: externalCover,
-                          })
-                          const resolvedID = Number(resolved?.id)
-                          if (resolvedID > 0) {
-                            openJavDetail?.({ id: resolvedID }, { cache: false })
-                            return
-                          }
-                        } catch {
-                          // Fall back to the external page when the local record cannot be created.
-                        }
-                        if (javdbHref) {
-                          window.open(javdbHref, '_blank', 'noopener,noreferrer')
-                        }
-                      }
-                      return (
-                        <div
-                          key={`${row.id || row.code || 'row'}-${rowIndex}`}
-                          role="button"
-                          tabIndex={0}
-                          className="card-modal-trigger flex w-full cursor-pointer items-center gap-2 rounded-md p-1.5 text-left transition hover:bg-gray-50"
-                          onClick={openSimilarRow}
-                          onKeyDown={(event) => {
-                            if (event.key !== 'Enter' && event.key !== ' ') return
-                            event.preventDefault()
-                            openSimilarRow()
-                          }}
-                        >
-                          {row.code && coverSrc ? (
-                            <img
-                              src={coverSrc}
-                              alt={row.code}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              onError={(event) => {
-                                const image = event.currentTarget
-                                if (image.dataset.coverFallback === '1' || !coverFallback) return
-                                image.dataset.coverFallback = '1'
-                                image.src = coverFallback
-                              }}
-                              className="h-[62px] w-[44px] shrink-0 rounded object-cover object-top"
-                            />
-                          ) : (
-                            <div className="flex h-[62px] w-[44px] shrink-0 items-center justify-center rounded bg-gray-100 text-[10px] text-gray-500">
-                              {zh('无封面', 'No cover')}
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-semibold text-gray-800">
-                              {row.code || zh('未知番号', 'Unknown code')}
-                            </div>
-                            <div
-                              className="text-[11px] leading-4 text-gray-600"
-                              style={{
-                                display: '-webkit-box',
-                                WebkitBoxOrient: 'vertical',
-                                WebkitLineClamp: 2,
-                                overflow: 'hidden',
-                              }}
-                            >
-                              {getJavDisplayTitle(row, translateTitle)}
-                            </div>
-                            {Array.isArray(row?.reasons) && row.reasons.length > 0 ? (
-                              <div className="mt-0.5 flex flex-wrap items-center gap-1">
-                                {row.reasons.slice(0, 3).map((reason, reasonIndex) => {
-                                  const kindLabel =
-                                    {
-                                      idol: zh('演员', 'Idol'),
-                                      series: zh('系列', 'Series'),
-                                      studio: zh('片商', 'Studio'),
-                                      tag: zh('标签', 'Tag'),
-                                    }[reason?.kind] || ''
-                                  const label = `${kindLabel}${kindLabel ? '·' : ''}${reason?.name || ''}`
-                                  return (
-                                    <span
-                                      key={`${reason?.kind || 'reason'}-${reason?.name || reasonIndex}`}
-                                      className="max-w-full truncate rounded bg-blue-50 px-1 py-px text-[10px] leading-4 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
-                                      title={label}
-                                    >
-                                      {label}
-                                    </span>
-                                  )
-                                })}
-                              </div>
-                            ) : null}
-                          </div>
-                          {javdbHref || javlibraryHref ? (
-                            <span className="flex shrink-0 items-center gap-1">
-                              {javdbHref ? (
-                                <a
-                                  href={javdbHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={zh('在 JavDB 中打开', 'Open in JavDB')}
-                                  aria-label={zh('在 JavDB 中打开', 'Open in JavDB')}
-                                  className="flex h-6 w-6 items-center justify-center rounded hover:bg-gray-200"
-                                  onClick={(event) => event.stopPropagation()}
-                                  onKeyDown={(event) => event.stopPropagation()}
-                                >
-                                  <img
-                                    src="/ico/javdb.png"
-                                    alt="JavDB"
-                                    className="h-4 w-4"
-                                    loading="lazy"
-                                  />
-                                </a>
-                              ) : null}
-                              {javlibraryHref ? (
-                                <a
-                                  href={javlibraryHref}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  title={zh('在 JavLibrary 中打开', 'Open in JavLibrary')}
-                                  aria-label={zh('在 JavLibrary 中打开', 'Open in JavLibrary')}
-                                  className="flex h-6 w-6 items-center justify-center rounded hover:bg-gray-200"
-                                  onClick={(event) => event.stopPropagation()}
-                                  onKeyDown={(event) => event.stopPropagation()}
-                                >
-                                  <img
-                                    src="/ico/javlibrary.ico"
-                                    alt="JavLibrary"
-                                    className="h-4 w-4"
-                                    loading="lazy"
-                                  />
-                                </a>
-                              ) : null}
-                            </span>
-                          ) : null}
-                          <span
-                            className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-amber-600"
-                            title={
-                              hasJlRating
-                                ? zh(
-                                    `JavLibrary 评分 ${jlRating.toFixed(1)} / 10`,
-                                    `JavLibrary rating ${jlRating.toFixed(1)} / 10`
-                                  )
-                                : zh(
-                                    `JavDB 评分 ${displayRating > 0 ? displayRating.toFixed(1) : '—'} / 5`,
-                                    `JavDB rating ${displayRating > 0 ? displayRating.toFixed(1) : '—'} / 5`
-                                  )
-                            }
-                          >
-                            <StarRoundedIcon sx={{ fontSize: 14 }} />
-                            {/* JavLibrary scores are out of 10, JavDB out of 5. */}
-                            {displayRating > 0 ? displayRating.toFixed(1) : '—'}
-                            <span className="text-[9px] font-normal text-gray-400">
-                              {hasJlRating ? '/10 JL' : '/5'}
-                            </span>
-                          </span>
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  <div className="px-1 py-3 text-center text-xs text-gray-500">
-                    {zh('暂无相似资源', 'No similar items')}
-                  </div>
-                )}
-              </div>
-            </ClickAwayListener>
-          </Popper>
           {!hideIdols && Array.isArray(item?.idols) && item.idols.length > 0 && (
             <>
               <IdolTagList
@@ -1165,46 +718,6 @@ export default function JavCard(props) {
               onFilterLinkClick={handleFilterLinkClick}
             />
           )}
-          {!hideActions ? (
-            <div className={`flex flex-wrap items-center gap-2 ${portrait ? 'mt-auto' : ''}`}>
-              <div className={`flex items-center ${portrait ? '-my-0.5 gap-1' : 'gap-2'}`}>
-                <Tooltip title={zh('编辑 JAV', 'Edit JAV')}>
-                  <IconButton
-                    size="small"
-                    onClick={handleOpenEditor}
-                    aria-label={zh('编辑 JAV', 'Edit JAV')}
-                    className={portrait ? undefined : 'h-6 w-6'}
-                    sx={
-                      portrait ? { width: 22, height: 22, padding: '2px', fontSize: 16 } : undefined
-                    }
-                  >
-                    <MovieEdit fontSize="inherit" />
-                  </IconButton>
-                </Tooltip>
-                <div className="flex items-center gap-0.5">
-                  <Tooltip title={zh('视频管理', 'Manage videos')}>
-                    <IconButton
-                      size="small"
-                      onClick={handleOpenVideoManager}
-                      disabled={videoCount === 0}
-                      aria-label={zh('视频管理', 'Manage videos')}
-                      className={portrait ? undefined : 'h-6 w-6'}
-                      sx={
-                        portrait
-                          ? { width: 22, height: 22, padding: '2px', fontSize: 16 }
-                          : undefined
-                      }
-                    >
-                      <VideoLibraryOutlinedIcon fontSize="inherit" />
-                    </IconButton>
-                  </Tooltip>
-                  {videoCount > 1 ? (
-                    <span className="text-xs text-gray-500 dark:text-ui-faint">({videoCount})</span>
-                  ) : null}
-                </div>
-              </div>
-            </div>
-          ) : null}
         </div>
       </div>
       <JavItemEditors {...model} />

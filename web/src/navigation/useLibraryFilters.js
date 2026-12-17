@@ -1,7 +1,8 @@
+import { favoriteGroupFilters } from '@/features/favorites/filterState'
 import { getSeriesDisplayName, preferChineseSeries } from '@/features/jav/titleTranslation'
 import { useStore } from '@/store'
 import { useShallow } from 'zustand/react/shallow'
-import { useState, useCallback, useEffect, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { withJavTagDisplayName } from '@/utils/javTag'
 import { configFlag } from '@/utils/config'
 import { resolveJavIdols } from '@/features/jav/api'
@@ -9,10 +10,13 @@ import { generateRandomSeed } from '@/utils/urlState'
 import {
   IDOL_PROFILE_FILTER_DEFINITIONS,
   normalizeIdolProfileFilters,
+  normalizeJavActorCounts,
+  normalizeJavMovieType,
   createDefaultIdolProfileFilters,
 } from '@/constants/jav'
 import { zh } from '@/utils/i18n'
 import { getIdolDisplayName } from '@/utils/javIdol'
+import { filterPinScope } from '@/state/pinnedFilters'
 
 export default function useLibraryFilters({
   saveScrollBeforeUrlStateChange,
@@ -27,8 +31,6 @@ export default function useLibraryFilters({
   setJavQueryEditorOpen,
 }) {
   const {
-    setSearchTerm,
-    setSelectedTags,
     searchTerm,
     javSearchTerm,
     javTagOptions,
@@ -38,8 +40,7 @@ export default function useLibraryFilters({
     javItems,
     javTab,
     javIdolIds,
-    loadJavRandom,
-    selectedTags,
+    videoTagIds,
     randomMode,
     javTags,
     javStudioId,
@@ -48,14 +49,14 @@ export default function useLibraryFilters({
     javSeriesName,
     javPrefix,
     javSoloOnly,
+    javActorCounts,
+    javMovieType,
     javFavoriteRatingEnabled,
     javFavoriteRatingMin,
     javFavoriteRatingMax,
     javRandomMode,
   } = useStore(
     useShallow((state) => ({
-      setSearchTerm: state.setSearchTerm,
-      setSelectedTags: state.setSelectedTags,
       searchTerm: state.searchTerm,
       javSearchTerm: state.javSearchTerm,
       javTagOptions: state.javTagOptions,
@@ -65,8 +66,7 @@ export default function useLibraryFilters({
       javItems: state.javItems,
       javTab: state.javTab,
       javIdolIds: state.javIdolIds,
-      loadJavRandom: state.loadJavRandom,
-      selectedTags: state.selectedTags,
+      videoTagIds: state.videoTagIds,
       randomMode: state.randomMode,
       javTags: state.javTags,
       javStudioId: state.javStudioId,
@@ -75,26 +75,49 @@ export default function useLibraryFilters({
       javSeriesName: state.javSeriesName,
       javPrefix: state.javPrefix,
       javSoloOnly: state.javSoloOnly,
+      javActorCounts: state.javActorCounts,
+      javMovieType: state.javMovieType,
       javFavoriteRatingEnabled: state.javFavoriteRatingEnabled,
       javFavoriteRatingMin: state.javFavoriteRatingMin,
       javFavoriteRatingMax: state.javFavoriteRatingMax,
       javRandomMode: state.javRandomMode,
     }))
   )
-  const [javResolvedIdols, setJavResolvedIdols] = useState({})
+  const favoriteFilter = favoriteGroupFilters[javTab]
+  const { favoriteGroupId, favoriteGroupName } = useStore(
+    useShallow((state) => {
+      const filter = favoriteGroupFilters[state.javTab]
+      const id = filter ? state[filter.field] : null
+      return {
+        favoriteGroupId: id,
+        favoriteGroupName: filter
+          ? state.favoriteGroupsByType[filter.type]?.find((group) => Number(group.id) === id)?.name
+          : '',
+      }
+    })
+  )
+  const videoTags = useStore((state) => state.tags)
+  const javResolvedIdols = useStore((state) => state.javResolvedIdols)
+  const pinnedFilters = useStore((state) => state.pinnedFilters[filterPinScope(state)])
+  const toggleFilterPin = useStore((state) => state.toggleFilterPin)
 
   const handleVideoTagClick = useCallback(
     (name) => {
       if (!name) return
       saveScrollBeforeUrlStateChange()
-      setSearchTerm('', { resetPage: false, triggerLoad: false })
-      setSelectedTags([name])
+      useStore.getState().updateQuery({
+        searchTerm: '',
+        videoTagIds: [name],
+        videoTempSort: '',
+        randomMode: false,
+        page: 1,
+      })
     },
-    [saveScrollBeforeUrlStateChange, setSearchTerm, setSelectedTags]
+    [saveScrollBeforeUrlStateChange]
   )
 
   const applyJavTagFilter = useCallback(
-    (tagIds) => {
+    (tagIds, { reset = false } = {}) => {
       const clean = Array.from(
         new Set(
           (tagIds || [])
@@ -103,32 +126,38 @@ export default function useLibraryFilters({
         )
       )
       saveScrollBeforeUrlStateChange()
-      useStore.setState({
-        viewMode: 'jav',
-        videoTempSort: '',
-        javTab: 'list',
-        javTempSort: '',
-        idolTempSort: '',
-        javRandomMode: false,
-        javRandomSeed: null,
-        javIdolIds: [],
-        javStudioId: null,
-        javStudioName: '',
-        javSeriesId: null,
-        javSeriesName: '',
-        javPrefix: '',
-        javSoloOnly: false,
-        javFavoriteRatingEnabled: false,
-        javFavoriteRatingMin: 0.5,
-        javFavoriteRatingMax: 5,
-        idolFavoriteGroupId: null,
-        javTags: clean,
-        javSearchTerm: '',
-        javPage: 1,
-        idolPage: 1,
-        studioPage: 1,
-        seriesPage: 1,
-      })
+      useStore.getState().applyFilterSelection(
+        {
+          viewMode: 'jav',
+          videoTempSort: '',
+          javTab: 'list',
+          ...(reset ? { javFavoriteGroupId: null } : {}),
+          javTempSort: '',
+          idolTempSort: '',
+          javRandomMode: false,
+          javRandomSeed: null,
+          javIdolIds: [],
+          javStudioId: null,
+          javStudioName: '',
+          javSeriesId: null,
+          javSeriesName: '',
+          javPrefix: '',
+          javSoloOnly: false,
+          javActorCounts: [],
+          javMovieType: '',
+          javFavoriteRatingEnabled: false,
+          javFavoriteRatingMin: 0.5,
+          javFavoriteRatingMax: 5,
+          idolFavoriteGroupId: null,
+          javTags: clean,
+          javSearchTerm: '',
+          javPage: 1,
+          idolPage: 1,
+          studioPage: 1,
+          seriesPage: 1,
+        },
+        { resetPins: reset }
+      )
     },
     [saveScrollBeforeUrlStateChange]
   )
@@ -175,7 +204,7 @@ export default function useLibraryFilters({
   )
 
   useEffect(() => {
-    setJavResolvedIdols({})
+    useStore.setState({ javResolvedIdols: {} })
   }, [directoryStateKey])
 
   useEffect(() => {
@@ -195,7 +224,9 @@ export default function useLibraryFilters({
           if (Number.isFinite(id) && id > 0) loaded[id] = idol
         }
         if (Object.keys(loaded).length > 0) {
-          setJavResolvedIdols((current) => ({ ...current, ...loaded }))
+          useStore.setState((state) => ({
+            javResolvedIdols: { ...loaded, ...state.javResolvedIdols },
+          }))
         }
       })
       .catch((err) => {
@@ -221,30 +252,31 @@ export default function useLibraryFilters({
   })
 
   const handleJavRandomClick = useCallback(() => {
-    const nextSeed = generateRandomSeed()
-    useStore.setState({
+    useStore.getState().updateQuery({
       viewMode: 'jav',
-      videoTempSort: '',
       javTab: 'list',
+      videoTempSort: '',
+      javTempSort: '',
       idolTempSort: '',
-      idolFavoriteGroupId: null,
-      idolPage: 1,
-      studioPage: 1,
-      seriesPage: 1,
+      javRandomMode: true,
+      javRandomSeed: generateRandomSeed(),
+      javPage: 1,
     })
-    loadJavRandom(nextSeed)
-  }, [loadJavRandom])
-
+  }, [])
   const handleVideoRandomClick = useCallback(() => {
-    const nextSeed = generateRandomSeed()
-    useStore.setState({ viewMode: 'video' })
-    useStore.getState().loadRandom(nextSeed)
+    useStore.getState().updateQuery({
+      viewMode: 'video',
+      videoTempSort: '',
+      randomMode: true,
+      randomSeed: generateRandomSeed(),
+      page: 1,
+    })
   }, [])
 
   const updateVideoFilters = useCallback(
     (updates) => {
       saveScrollBeforeUrlStateChange()
-      useStore.setState({
+      useStore.getState().updateQuery({
         videoTempSort: '',
         page: 1,
         ...updates,
@@ -256,7 +288,7 @@ export default function useLibraryFilters({
   const updateJavFilters = useCallback(
     (updates) => {
       saveScrollBeforeUrlStateChange()
-      useStore.setState({
+      useStore.getState().updateQuery({
         javTempSort: '',
         idolTempSort: '',
         javPage: 1,
@@ -314,12 +346,13 @@ export default function useLibraryFilters({
           },
         })
       }
-      selectedTags.forEach((name) => {
+      videoTagIds.forEach((id) => {
+        const name = videoTags.find((tag) => tag.id === id)?.name || `#${id}`
         items.push({
-          key: `video-tag-${name}`,
+          key: `video-tag-${id}`,
           label: zh(`标签: ${name}`, `Tag: ${name}`),
           onRemove: () =>
-            updateVideoFilters({ selectedTags: selectedTags.filter((tag) => tag !== name) }),
+            updateVideoFilters({ videoTagIds: videoTagIds.filter((tag) => tag !== id) }),
         })
       })
       if (randomMode) {
@@ -332,8 +365,18 @@ export default function useLibraryFilters({
       return items
     }
 
+    if (javTab !== 'list') return []
+
     const items = []
-    if (javTab === 'idol') return items
+    if (favoriteFilter && favoriteGroupId) {
+      const name = favoriteGroupName || `#${favoriteGroupId}`
+      items.push({
+        key: 'favorite-group',
+        label: zh(`收藏夹: ${name}`, `Favorite group: ${name}`),
+        onRemove: () =>
+          updateJavFilters({ [favoriteFilter.field]: null, [favoriteFilter.page]: 1 }),
+      })
+    }
     const activeSearch = String(javSearchTerm || '').trim()
     if (activeSearch) {
       items.push({
@@ -341,20 +384,10 @@ export default function useLibraryFilters({
         label: zh(`搜索: ${activeSearch}`, `Search: ${activeSearch}`),
         onRemove: () => {
           setJavSearchInput('')
-          updateJavFilters({
-            javSearchTerm: '',
-            ...(javTab === 'idol'
-              ? { idolPage: 1 }
-              : javTab === 'studio'
-                ? { studioPage: 1 }
-                : javTab === 'series'
-                  ? { seriesPage: 1 }
-                  : {}),
-          })
+          updateJavFilters({ javSearchTerm: '' })
         },
       })
     }
-    if (javTab !== 'list') return items
 
     javIdolIds.forEach((id) => {
       const idol = javIdolOptionMap.get(Number(id))
@@ -409,7 +442,28 @@ export default function useLibraryFilters({
         onRemove: () => updateJavFilters({ javPrefix: '' }),
       })
     }
-    if (javSoloOnly) {
+    if (javMovieType) {
+      const labels = {
+        censored: zh('有码', 'Censored'),
+        uncensored: zh('无码', 'Uncensored'),
+        unknown: zh('未知', 'Unknown'),
+      }
+      items.push({
+        key: 'jav-movie-type',
+        label: zh(`影片类型: ${labels[javMovieType]}`, `Movie type: ${labels[javMovieType]}`),
+        onRemove: () => updateJavFilters({ javMovieType: '' }),
+      })
+    }
+    if (javActorCounts?.length) {
+      items.push({
+        key: 'jav-actor-counts',
+        label: zh(
+          `女优数量: ${javActorCounts.map((count) => (count === 0 ? '无女优' : `${count} 人`)).join('、')}`,
+          `Actress count: ${javActorCounts.map((count) => (count === 0 ? 'No actresses' : count)).join(', ')}`
+        ),
+        onRemove: () => updateJavFilters({ javActorCounts: [], javSoloOnly: false }),
+      })
+    } else if (javSoloOnly) {
       items.push({
         key: 'jav-solo',
         label: zh('单体作品', 'Solo works'),
@@ -437,6 +491,9 @@ export default function useLibraryFilters({
     }
     return items
   }, [
+    favoriteFilter,
+    favoriteGroupId,
+    favoriteGroupName,
     config,
     seriesItems,
     javItems,
@@ -452,6 +509,8 @@ export default function useLibraryFilters({
     javSeriesId,
     javSeriesName,
     javSoloOnly,
+    javActorCounts,
+    javMovieType,
     javStudioId,
     javStudioName,
     javTab,
@@ -459,7 +518,8 @@ export default function useLibraryFilters({
     javTags,
     randomMode,
     searchTerm,
-    selectedTags,
+    videoTagIds,
+    videoTags,
     setJavSearchInput,
     setSearchInput,
     updateJavFilters,
@@ -468,17 +528,19 @@ export default function useLibraryFilters({
 
   const handleClearActiveFilters = useCallback(() => {
     if (!isJavMode) {
-      setSearchInput('')
       updateVideoFilters({
-        selectedTags: [],
+        videoTagIds: [],
         searchTerm: '',
         randomMode: false,
         randomSeed: null,
       })
+      setSearchInput(useStore.getState().searchTerm)
       return
     }
-    setJavSearchInput('')
-    const updates = { javSearchTerm: '' }
+    const updates = {
+      javSearchTerm: '',
+      ...(favoriteFilter ? { [favoriteFilter.field]: null } : {}),
+    }
     if (javTab === 'list') {
       Object.assign(updates, {
         javIdolIds: [],
@@ -489,6 +551,8 @@ export default function useLibraryFilters({
         javSeriesName: '',
         javPrefix: '',
         javSoloOnly: false,
+        javActorCounts: [],
+        javMovieType: '',
         javFavoriteRatingEnabled: false,
         javFavoriteRatingMin: 0.5,
         javFavoriteRatingMax: 5,
@@ -501,17 +565,26 @@ export default function useLibraryFilters({
         idolProfileFilters: createDefaultIdolProfileFilters(),
       })
     } else if (javTab === 'studio') {
-      Object.assign(updates, { studioPage: 1 })
+      Object.assign(updates, { studioPage: 1, studioMovieType: '' })
     } else {
       Object.assign(updates, { seriesPage: 1 })
     }
     updateJavFilters(updates)
-  }, [isJavMode, javTab, setJavSearchInput, setSearchInput, updateJavFilters, updateVideoFilters])
+    setJavSearchInput(useStore.getState().javSearchTerm)
+  }, [
+    favoriteFilter,
+    isJavMode,
+    javTab,
+    setJavSearchInput,
+    setSearchInput,
+    updateJavFilters,
+    updateVideoFilters,
+  ])
 
   const submitSearch = (e) => {
     e?.preventDefault()
     const nextSearch = (searchInput || '').trim()
-    useStore.setState({
+    useStore.getState().updateQuery({
       viewMode: 'video',
       searchTerm: nextSearch,
       videoTempSort: '',
@@ -521,7 +594,7 @@ export default function useLibraryFilters({
 
   const submitJavSearch = (e) => {
     e?.preventDefault()
-    useStore.setState({
+    useStore.getState().updateQuery({
       viewMode: 'jav',
       videoTempSort: '',
       javTempSort: '',
@@ -533,6 +606,17 @@ export default function useLibraryFilters({
       seriesPage: 1,
     })
   }
+
+  const handleApplyJavTags = useCallback(
+    (tagIds) => {
+      saveScrollBeforeUrlStateChange()
+      useStore.getState().updateQuery({
+        javTags: [...new Set(tagIds.map(Number).filter((id) => Number.isFinite(id) && id > 0))],
+        javPage: 1,
+      })
+    },
+    [saveScrollBeforeUrlStateChange]
+  )
 
   const handleApplyJavQuery = useCallback(
     (query) => {
@@ -575,7 +659,7 @@ export default function useLibraryFilters({
         nextFavoriteRatingMax = 5
       }
       saveScrollBeforeUrlStateChange()
-      useStore.setState({
+      useStore.getState().updateQuery({
         viewMode: 'jav',
         videoTempSort: '',
         javTab: 'list',
@@ -589,7 +673,9 @@ export default function useLibraryFilters({
         javSeriesId: hasSeries ? nextSeriesId : null,
         javSeriesName: nextSeriesName,
         javPrefix: nextPrefix,
-        javSoloOnly: Boolean(query?.soloOnly),
+        javSoloOnly: false,
+        javActorCounts: normalizeJavActorCounts(query?.actorCounts),
+        javMovieType: normalizeJavMovieType(query?.movieType),
         javFavoriteRatingEnabled: nextFavoriteRatingEnabled,
         javFavoriteRatingMin: nextFavoriteRatingMin,
         javFavoriteRatingMax: nextFavoriteRatingMax,
@@ -599,13 +685,14 @@ export default function useLibraryFilters({
         studioPage: 1,
         seriesPage: 1,
       })
-      setJavSearchInput(nextSearch)
+      setJavSearchInput(useStore.getState().javSearchTerm)
       setJavQueryEditorOpen(false)
     },
     [saveScrollBeforeUrlStateChange, setJavQueryEditorOpen, setJavSearchInput]
   )
   return {
     handleVideoTagClick,
+    handleApplyJavTags,
     applyJavTagFilter,
     displayJavTagOptions,
     javIdolFilterOptions,
@@ -616,7 +703,16 @@ export default function useLibraryFilters({
     handleFavoriteRatingEnabledChange,
     handleFavoriteRatingRangeChange,
     handleIdolProfileFilterChange,
-    activeFilterItems,
+    activeFilterItems: activeFilterItems.map((item) => ({
+      ...item,
+      pinned: Boolean(pinnedFilters?.[item.key]),
+      onTogglePin: () => {
+        toggleFilterPin(item.key)
+        if (item.key === 'jav-search') setJavSearchInput(useStore.getState().javSearchTerm)
+        if (item.key === 'video-search') setSearchInput(useStore.getState().searchTerm)
+      },
+      onRemove: pinnedFilters?.[item.key] ? undefined : item.onRemove,
+    })),
     handleClearActiveFilters,
     submitSearch,
     submitJavSearch,
