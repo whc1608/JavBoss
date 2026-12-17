@@ -9,20 +9,16 @@ import {
 } from '@/features/jav/presentation'
 import { getIdolDisplayName } from '@/utils/javIdol'
 import { zh } from '@/utils/i18n'
-import { isUserJavTag } from '@/constants/jav'
-import { normalizeCoverCropPosition } from '@/features/jav/coverCrop'
+import { getCoverImageStyle, getTagClass } from '@/features/jav/javCardPresentation'
 
 export function JavCoverImage({ src, alt, portrait = false, cropPosition }) {
+  const image = getCoverImageStyle(portrait, cropPosition)
   return (
     <img
       src={src}
       alt={alt}
-      className={`h-full w-full ${portrait ? 'object-cover object-right' : 'object-contain object-top'}`}
-      style={
-        portrait
-          ? { objectPosition: `${normalizeCoverCropPosition(cropPosition) * 100}% center` }
-          : undefined
-      }
+      className={`h-full w-full ${image.className}`}
+      style={image.style}
       loading="lazy"
     />
   )
@@ -328,14 +324,7 @@ export function JavTagList({
     <div className="relative">
       <div className={`flex min-w-0 flex-1 flex-wrap ${gapClassName}`}>
         {renderedTags.map((tag) => {
-          const isUser = isUserJavTag(tag)
-          const tagClass = isUser
-            ? highSaturation
-              ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-              : 'bg-emerald-200 text-emerald-700 hover:bg-emerald-300 dark:bg-emerald-500 dark:text-white dark:hover:bg-emerald-600'
-            : highSaturation
-              ? 'bg-orange-500 text-white hover:bg-orange-600'
-              : 'bg-orange-200 text-orange-700 hover:bg-orange-300 dark:bg-orange-500 dark:text-white dark:hover:bg-orange-600'
+          const tagClass = getTagClass(tag, highSaturation)
           return (
             <a
               key={`${tag.id || tag.name}-${tag.provider || 0}`}

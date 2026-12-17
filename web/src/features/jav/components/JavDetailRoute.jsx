@@ -1,4 +1,5 @@
 import { preferChineseTitle } from '@/features/jav/titleTranslation'
+import { needsDetailRefresh } from '@/features/jav/javDetailRefresh'
 import useJavFavoriteCount from '@/features/favorites/hooks/useJavFavoriteCount'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { fetchJavItem } from '@/features/jav/api'
@@ -57,24 +58,63 @@ export default function JavDetailRoute({
   }, [detailItem, onLoaded])
 
   useEffect(() => {
+    if (!detailItem?.code) return
+    if (Array.isArray(detailItem.videos) && detailItem.videos.length > 0) return
+    actions.onPrefetchTrailer?.(detailItem)
+    // Prefetch once per item; failures are remembered by the trailer cache.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detailItem?.id, detailItem?.code])
+
+  useEffect(() => {
     if (listedItem) updateItem(listedItem)
   }, [listedItem, updateItem])
 
   useEffect(() => {
-    // The card already contains full details. Only direct links/reloads need a request.
-    if (initialItem || listedItem) return undefined
+    // Always refresh once: a background scrape may have replaced the cover file,
+    // and the returned cover version must reach the image URL.
     let cancelled = false
     fetchJavItem(itemId)
       .then((loaded) => {
         if (!cancelled) updateItem(loaded)
       })
       .catch((err) => {
-        if (!cancelled) setError(getErrorMessage(err))
+        if (!cancelled && !initialItem) setError(getErrorMessage(err))
       })
     return () => {
       cancelled = true
     }
-  }, [initialItem, itemId, listedItem, updateItem])
+  }, [initialItem, itemId, updateItem])
+
+  // Recommendation rows create a minimal record and open instantly; the
+  // server scrapes in the background. Poll until metadata arrives so the
+  // modal fills itself in without a manual reload.
+  const shouldRefresh = needsDetailRefresh(item)
+  useEffect(() => {
+    if (!shouldRefresh) return undefined
+    let cancelled = false
+    let attempts = 0
+    const timer = setInterval(() => {
+      if (cancelled || attempts >= 15) {
+        clearInterval(timer)
+        return
+      }
+      attempts += 1
+      fetchJavItem(itemId)
+        .then((loaded) => {
+          if (cancelled) return
+          // A background scrape may have replaced the cover file. Bump the
+          // version so the modal re-fetches the image instead of showing the
+          // cached recommendation thumbnail.
+          updateItem({ ...loaded, cover_version: Date.now() })
+          if (!needsDetailRefresh(loaded)) clearInterval(timer)
+        })
+        .catch(() => {})
+    }, 2000)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [shouldRefresh, itemId, updateItem])
 
   if (!item)
     return (

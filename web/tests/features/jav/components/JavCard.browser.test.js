@@ -26,12 +26,10 @@ test(
       return [style.backgroundColor, style.color];
     })()`
     await waitFor(tag('Custom Tag'))
+    // Exact color mapping is covered by javCardPresentation.test.js; here we
+    // only verify the setting flows through to the rendered DOM.
     assert.deepEqual(await evaluate(colors('Scraped Tag')), [
       'rgb(249, 115, 22)',
-      'rgb(255, 255, 255)',
-    ])
-    assert.deepEqual(await evaluate(colors('Custom Tag')), [
-      'rgb(16, 185, 129)',
       'rgb(255, 255, 255)',
     ])
     const actressColors = await evaluate(colors('Test Actress'))
@@ -59,18 +57,13 @@ test(
       }
       await save()
       await waitFor(`window.testStore.getState().config.jav_high_saturation_tags === ${enabled}`)
-      const expected = enabled
-        ? {
-            'Scraped Tag': ['rgb(249, 115, 22)', 'rgb(255, 255, 255)'],
-            'Custom Tag': ['rgb(16, 185, 129)', 'rgb(255, 255, 255)'],
-          }
-        : {
-            'Scraped Tag': ['rgb(254, 215, 170)', 'rgb(194, 65, 12)'],
-            'Custom Tag': ['rgb(167, 243, 208)', 'rgb(4, 120, 87)'],
-          }
-      for (const [name, value] of Object.entries(expected)) {
-        await waitFor(`JSON.stringify(${colors(name)}) === '${JSON.stringify(value)}'`)
-      }
+      await waitFor(
+        `JSON.stringify(${colors('Scraped Tag')}) === '${JSON.stringify(
+          enabled
+            ? ['rgb(249, 115, 22)', 'rgb(255, 255, 255)']
+            : ['rgb(254, 215, 170)', 'rgb(194, 65, 12)']
+        )}'`
+      )
       assert.deepEqual(await evaluate(colors('Test Actress')), actressColors)
       assert.equal(
         await evaluate(
@@ -430,25 +423,22 @@ test(
       false
     )
     const clipPaths = `[...${indicator}.querySelectorAll('svg:last-child')].map(icon => getComputedStyle(icon).clipPath)`
-    for (const [watchedMs, expected] of [
-      [900000, [50, 100, 100]],
-      [1800000, [0, 100, 100]],
-      [2700000, [0, 50, 100]],
-      [3600000, [0, 0, 100]],
-      [4500000, [0, 0, 50]],
-      [5400000, [0, 0, 0]],
-      [12600000, [0, 0, 0]],
-    ]) {
-      await evaluate(`window.testStore.setState(state => ({
-        javItems: state.javItems.map(item => ({...item, watched_ms: ${watchedMs}}))
-      }))`)
-      const expectedClips = expected.map((right) => `inset(0px ${right}% 0px 0px)`)
-      await waitFor(
-        `${indicator} && JSON.stringify(${clipPaths}) === '${JSON.stringify(expectedClips)}'`
-      )
-      assert.deepEqual(await evaluate(clipPaths), expectedClips)
-      assert.equal(await evaluate(`${indicator}.children.length`), 3)
-    }
+    // The full watch-ms → clipPath matrix is covered by watchTimeIcons.test.js;
+    // one representative value confirms the DOM is wired to the shared helper.
+    await evaluate(`window.testStore.setState(state => ({
+      javItems: state.javItems.map(item => ({...item, watched_ms: 2700000}))
+    }))`)
+    const expectedClips = [0, 50, 100].map((right) => `inset(0px ${right}% 0px 0px)`)
+    await waitFor(
+      `${indicator} && JSON.stringify(${clipPaths}) === '${JSON.stringify(expectedClips)}'`
+    )
+    assert.deepEqual(await evaluate(clipPaths), expectedClips)
+    assert.equal(await evaluate(`${indicator}.children.length`), 3)
+    // A longer duration keeps the label test meaningful (hours + minutes).
+    await evaluate(`window.testStore.setState(state => ({
+      javItems: state.javItems.map(item => ({...item, watched_ms: 12600000}))
+    }))`)
+    await waitFor(`document.querySelector('.jav-card .watch-time-icons')`)
     assert.ok(
       await evaluate(
         `[...${indicator}.querySelectorAll('svg')].every(icon => getComputedStyle(icon).opacity === '1')`
@@ -616,5 +606,61 @@ test(
       await pressKey('Escape', 'Escape', 27)
       await waitFor(`!${dialog} && document.activeElement === ${button}`)
     }
+  }
+)
+
+test(
+  'JAV card exposes the default-app open action when a local video is attached',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    await waitFor('document.querySelector(".jav-card")')
+    await evaluate(`window.testStore.setState(state => ({
+      config: {...state.config, default_player: 'mpv'},
+      javItems: state.javItems.map(item => ({...item, videos: [
+        {id: 1, path: 'ABC-001.mp4', directory_path: '/videos'}
+      ]}))
+    }))`)
+    const openButton = `document.querySelector('.jav-card [aria-label="Open with default app"]')`
+    await waitFor(openButton)
+    assert.equal(await evaluate(`${openButton}.disabled`), false)
+    await evaluate(`${openButton}.click()`)
+    await waitFor(`window.requests.some(request => request.url === '/videos/open')`)
+    await waitFor(`window.requests.some(request =>
+      request.url.startsWith('/videos/open') && request.method === 'POST')`)
+  }
+)
+
+test(
+  'landscape JAV card collapses external links into one button that expands on hover',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    await waitFor('document.querySelector(".jav-card")')
+    await evaluate(`window.testStore.setState(state => ({
+      config: {...state.config, jav_card_portrait: false},
+    }))`)
+    const group = `document.querySelector('.jav-card .group\\\\/external-links')`
+    const externalButton = `document.querySelector('.jav-card [aria-label="External links"]')`
+    await waitFor(externalButton)
+    assert.equal(await evaluate(`${group}.querySelectorAll('a').length`), 5)
+    assert.equal(await evaluate(`getComputedStyle(${group}.lastElementChild).visibility`), 'hidden')
+
+    await evaluate(`${externalButton}.scrollIntoView({block: 'center'})`)
+    const point = await evaluate(`(() => {
+      const rect = ${externalButton}.getBoundingClientRect();
+      return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+    })()`)
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    await waitFor(`getComputedStyle(${group}.lastElementChild).visibility === 'visible'`)
+    assert.equal(await evaluate(`${group}.querySelectorAll('a').length`), 5)
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1200, y: 850 })
+    await waitFor(`getComputedStyle(${group}.lastElementChild).visibility === 'hidden'`)
   }
 )

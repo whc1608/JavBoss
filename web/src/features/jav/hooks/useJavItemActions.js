@@ -14,6 +14,7 @@ import { updateJavItem } from '@/features/jav/api'
 import { useStore } from '@/store'
 import { getErrorMessage } from '@/utils/errors'
 import { isUserJavTag } from '@/constants/jav'
+import { buildJavCoverUrl } from '@/features/jav/javCoverUrl'
 
 export default function useJavItemActions({
   item,
@@ -23,6 +24,7 @@ export default function useJavItemActions({
   selectionDisabled = false,
   onPlay,
   onPlayOnline,
+  onPlayTrailer,
   buildJavUrl,
   onIdolClick,
   onOpenFavorites,
@@ -72,8 +74,9 @@ export default function useJavItemActions({
   const [editorOpen, setEditorOpen] = useState(false)
   const [customTagEditorOpen, setCustomTagEditorOpen] = useState(false)
   const openJavDetail = useContext(JavDetailNavigationContext)
-  const coverBase = code ? `/jav/${encodeURIComponent(code)}/cover` : null
-  const cover = coverBase ? `${coverBase}${coverVersion ? `?v=${coverVersion}` : ''}` : null
+  // item.cover_version bumps when a background scrape replaces the cover file;
+  // the query string forces the browser to fetch the new image.
+  const cover = buildJavCoverUrl(code, item?.cover_version || coverVersion)
 
   const release =
     item?.release_unix && Number.isFinite(item.release_unix)
@@ -319,6 +322,11 @@ export default function useJavItemActions({
     event?.stopPropagation()
     if (!canPlayOnline) return
     onPlayOnline?.(item)
+  }
+  const handlePlayTrailer = (event) => {
+    event?.stopPropagation()
+    if (!canPlayOnline) return
+    onPlayTrailer?.(item)
   }
   const tags = useMemo(() => {
     const rawTags = Array.isArray(item?.tags) ? item.tags : []
@@ -612,6 +620,7 @@ export default function useJavItemActions({
     canPlay,
     canPlayOnline,
     handlePlayOnline,
+    handlePlayTrailer,
     setFavoriteRatingEditing,
     setFavoriteRatingPreview,
     favoriteRatingError,

@@ -231,6 +231,35 @@ export async function fetchJavSimilarFresh(
   return res.json()
 }
 
+// JavLibrary scores are scraped through the operator's own Edge window, so the
+// sweep is manual: start it, then poll the status endpoint for progress.
+export async function startJavJLRatingRefresh({ limit, olderThanDays } = {}) {
+  const params = new URLSearchParams()
+  if (limit) params.set('limit', String(limit))
+  if (olderThanDays !== undefined) params.set('older_than_days', String(olderThanDays))
+  const query = params.toString()
+  const res = await apiFetch(`/jav/jl-ratings/refresh${query ? `?${query}` : ''}`, {
+    method: 'POST',
+    cache: 'no-store',
+  })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
+export async function fetchJavJLRatingRefresh({ signal } = {}) {
+  const res = await apiFetch('/jav/jl-ratings/refresh', { cache: 'no-store', signal })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
+// Opens the dedicated scraping browser so the Cloudflare check can be cleared by
+// hand once; later sweeps reuse the clearance cookie without any prompt.
+export async function openJavJLRatingBrowser() {
+  const res = await apiFetch('/jav/jl-ratings/browser', { method: 'POST', cache: 'no-store' })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
 export async function fetchJavOnlineStream(id) {
   const res = await apiFetch(`/jav/items/${encodeURIComponent(id)}/online-stream`, {
     cache: 'no-store',

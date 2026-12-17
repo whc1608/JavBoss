@@ -10,6 +10,7 @@ import FavoriteRoundedIcon from '@mui/icons-material/FavoriteRounded'
 import { MovieEdit } from '@mui/icons-material'
 import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import PublicOutlinedIcon from '@mui/icons-material/PublicOutlined'
+import MoreVertIcon from '@mui/icons-material/MoreVert'
 import RemoveCircleOutlineRoundedIcon from '@mui/icons-material/RemoveCircleOutlineRounded'
 import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import StarRoundedIcon from '@mui/icons-material/StarRounded'
@@ -468,6 +469,7 @@ export default function JavDetailModal({
   onClose,
   onPlay,
   onPlayOnline,
+  onPlayTrailer,
   onOpenFavorites,
   onEdit,
   favoriteRating,
@@ -547,15 +549,23 @@ export default function JavDetailModal({
     }
   }
   const handlePlayClick = (event) => {
-    if (canPlay && canPlayOnline) {
-      setPlaySourceAnchor(event.currentTarget)
-      return
-    }
+    event?.stopPropagation()
     if (canPlay) {
+      // Local video present: always play the real file, never the trailer here.
       onPlay?.(event)
       return
     }
-    void runPlayOnline()
+    // No local video: trailer-first, instant-open playback.
+    void runPlayTrailer()
+  }
+  const runPlayTrailer = async () => {
+    if (onlineLoading) return
+    setOnlineLoading(true)
+    try {
+      await onPlayTrailer?.()
+    } finally {
+      setOnlineLoading(false)
+    }
   }
   const idols = useMemo(() => (Array.isArray(item?.idols) ? item.idols : []), [item?.idols])
   const videos = useMemo(() => (Array.isArray(item?.videos) ? item.videos : []), [item?.videos])
@@ -683,6 +693,21 @@ export default function JavDetailModal({
     { label: zh('发行日期', 'Release date'), content: releaseText },
     { label: zh('时长', 'Runtime'), content: durationText || zh('未知', 'Unknown') },
     {
+      // JavLibrary scores are out of 10 and come from the weekly browser sweep,
+      // which only runs on demand; a blank value is expected before the first run.
+      label: zh('JavLibrary 评分', 'JavLibrary rating'),
+      content:
+        Number(item?.jl_rating) > 0 ? (
+          <span className="flex items-center gap-1 font-semibold text-amber-600">
+            <StarRoundedIcon sx={{ fontSize: 16 }} />
+            {Number(item.jl_rating).toFixed(1)}
+            <span className="text-xs font-normal text-gray-400">/ 10</span>
+          </span>
+        ) : (
+          zh('暂无', 'Not scraped yet')
+        ),
+    },
+    {
       label: zh('片商', 'Studio'),
       content: studioName ? (
         <a
@@ -780,6 +805,19 @@ export default function JavDetailModal({
                 )}
               </button>
             ) : null}
+            {canPlayOnline ? (
+              <button
+                type="button"
+                className="absolute right-2 top-2 z-[1] rounded-full bg-black/55 p-1 text-white opacity-0 transition hover:bg-black/75 focus-visible:opacity-100 group-hover:opacity-100"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  setPlaySourceAnchor(event.currentTarget)
+                }}
+                aria-label={zh('选择播放来源', 'Choose playback source')}
+              >
+                <MoreVertIcon sx={{ fontSize: 18 }} />
+              </button>
+            ) : null}
             <Menu
               anchorEl={playSourceAnchor}
               open={Boolean(playSourceAnchor)}
@@ -787,15 +825,17 @@ export default function JavDetailModal({
               anchorOrigin={{ vertical: 'center', horizontal: 'right' }}
               transformOrigin={{ vertical: 'center', horizontal: 'left' }}
             >
-              <MenuItem
-                onClick={() => {
-                  setPlaySourceAnchor(null)
-                  onPlay?.()
-                }}
-              >
-                <PlayArrowIcon fontSize="small" sx={{ mr: 1 }} />
-                {zh('播放本地视频', 'Play local video')}
-              </MenuItem>
+              {canPlay ? (
+                <MenuItem
+                  onClick={() => {
+                    setPlaySourceAnchor(null)
+                    onPlay?.()
+                  }}
+                >
+                  <PlayArrowIcon fontSize="small" sx={{ mr: 1 }} />
+                  {zh('播放本地视频', 'Play local video')}
+                </MenuItem>
+              ) : null}
               <MenuItem
                 onClick={() => {
                   setPlaySourceAnchor(null)
@@ -804,6 +844,15 @@ export default function JavDetailModal({
               >
                 <PublicOutlinedIcon fontSize="small" sx={{ mr: 1 }} />
                 {zh('播放在线片源', 'Play online stream')}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  setPlaySourceAnchor(null)
+                  void runPlayTrailer()
+                }}
+              >
+                <PlayArrowIcon fontSize="small" sx={{ mr: 1 }} />
+                {zh('播放在线预告片', 'Play online trailer')}
               </MenuItem>
             </Menu>
           </div>

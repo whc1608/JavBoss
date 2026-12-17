@@ -26,8 +26,8 @@ import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import SearchIcon from '@mui/icons-material/Search'
 import RefreshRoundedIcon from '@mui/icons-material/RefreshRounded'
 import RestartAltRoundedIcon from '@mui/icons-material/RestartAltRounded'
-import PortraitOutlinedIcon from '@mui/icons-material/PortraitOutlined'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
+import PlayArrowIcon from '@mui/icons-material/PlayArrow'
 import { ReleaseIcon, DurationIcon } from '@/features/jav/components/JavMetadataIcons'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
 import CollectionsBookmarkOutlinedIcon from '@mui/icons-material/CollectionsBookmarkOutlined'
@@ -56,24 +56,6 @@ const similarBatchSize = 5
 export default function JavCard(props) {
   const { portrait = false, highSaturationTags = true } = props
   const [coverCropEditorOpen, setCoverCropEditorOpen] = useState(false)
-  const [portraitPreviewAnchorEl, setPortraitPreviewAnchorEl] = useState(null)
-  const portraitPreviewTimerRef = useRef(null)
-  const clearPortraitPreviewTimer = () => {
-    if (portraitPreviewTimerRef.current) {
-      window.clearTimeout(portraitPreviewTimerRef.current)
-      portraitPreviewTimerRef.current = null
-    }
-  }
-  const handlePortraitPreviewEnter = (event) => {
-    clearPortraitPreviewTimer()
-    setPortraitPreviewAnchorEl(event.currentTarget)
-  }
-  const handlePortraitPreviewLeave = () => {
-    clearPortraitPreviewTimer()
-    portraitPreviewTimerRef.current = window.setTimeout(() => {
-      setPortraitPreviewAnchorEl(null)
-    }, 120)
-  }
   const openJavDetail = useContext(JavDetailNavigationContext)
   const translateTitle = useStore((state) => preferChineseTitle(state.config))
   const [similarAnchorEl, setSimilarAnchorEl] = useState(null)
@@ -339,6 +321,8 @@ export default function JavCard(props) {
     buildTagFilterHref,
     onTagClick,
     hideActions,
+    openFileLabel,
+    handleOpenFile,
     handleOpenEditor,
     handleOpenVideoManager,
   } = model
@@ -554,23 +538,15 @@ export default function JavCard(props) {
             ) : null}
           </div>
           {externalLinks.length > 0 ? (
-            <div className="card-hover-focus-visible group/external-links absolute bottom-2 left-2 z-10 flex max-w-[calc(100%-1rem)] items-center opacity-0 transition-opacity group-hover:opacity-100">
-              {portrait ? (
-                <button
-                  type="button"
-                  aria-label={zh('外部链接', 'External links')}
-                  className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
-                >
-                  <LinkRoundedIcon sx={{ fontSize: 16 }} />
-                </button>
-              ) : null}
-              <div
-                className={
-                  portrait
-                    ? 'pointer-events-none invisible absolute bottom-full left-0 flex w-max items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible'
-                    : 'flex items-center gap-1.5'
-                }
+            <div className="card-hover-focus-visible group/external-links absolute bottom-2 left-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100">
+              <button
+                type="button"
+                aria-label={zh('外部链接', 'External links')}
+                className={`flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 transition hover:bg-black/85`}
               >
+                <LinkRoundedIcon sx={{ fontSize: 16 }} />
+              </button>
+              <div className="pointer-events-none invisible absolute bottom-full left-0 flex w-max items-center gap-1 pb-2 group-focus-within/external-links:pointer-events-auto group-focus-within/external-links:visible group-hover/external-links:pointer-events-auto group-hover/external-links:visible">
                 {externalLinks.map((site) => (
                   <Tooltip
                     key={site.key}
@@ -628,21 +604,6 @@ export default function JavCard(props) {
             <div
               className={`card-hover-focus-visible absolute bottom-2 right-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100 ${portrait ? 'gap-1' : 'gap-2'}`}
             >
-              {cover ? (
-                <button
-                  type="button"
-                  onMouseEnter={handlePortraitPreviewEnter}
-                  onMouseLeave={handlePortraitPreviewLeave}
-                  title={zh('预览竖版封面', 'Preview portrait cover')}
-                  aria-label={zh('预览竖版封面', 'Preview portrait cover')}
-                  className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 hover:bg-black/85`}
-                >
-                  <PortraitOutlinedIcon
-                    className={`text-white ${portrait ? 'h-4 w-4' : 'h-5 w-5'}`}
-                    fontSize="inherit"
-                  />
-                </button>
-              ) : null}
               {portrait && cover && item?.id ? (
                 <button
                   type="button"
@@ -683,6 +644,25 @@ export default function JavCard(props) {
                   fontSize="inherit"
                 />
               </button>
+              {handleOpenFile ? (
+                <Tooltip title={openFileLabel || zh('用默认程序打开', 'Open with default app')}>
+                  <button
+                    type="button"
+                    onClick={handleOpenFile}
+                    disabled={!canOpen}
+                    title={openFileLabel || zh('用默认程序打开', 'Open with default app')}
+                    aria-label={openFileLabel || zh('用默认程序打开', 'Open with default app')}
+                    className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full text-white shadow-lg shadow-black/60 ${
+                      canOpen ? 'bg-black/70 hover:bg-black/85' : 'cursor-not-allowed bg-black/30'
+                    }`}
+                  >
+                    <PlayArrowIcon
+                      className={`text-white ${portrait ? 'h-4 w-4' : 'h-5 w-5'}`}
+                      fontSize="inherit"
+                    />
+                  </button>
+                </Tooltip>
+              ) : null}
               {item?.id ? (
                 <button
                   type="button"
@@ -855,41 +835,6 @@ export default function JavCard(props) {
             </div>
           </Popper>
           <Popper
-            open={Boolean(portraitPreviewAnchorEl && cover)}
-            anchorEl={portraitPreviewAnchorEl}
-            placement="right-start"
-            className="z-[1400]"
-            modifiers={[
-              {
-                name: 'offset',
-                options: {
-                  offset: [10, 0],
-                },
-              },
-            ]}
-          >
-            <div
-              className="w-[240px] overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl"
-              onMouseEnter={clearPortraitPreviewTimer}
-              onMouseLeave={handlePortraitPreviewLeave}
-            >
-              <div
-                className="relative w-full overflow-hidden bg-gray-100"
-                style={{ aspectRatio: `100 / ${coverAspectPercent}` }}
-              >
-                <JavCoverImage
-                  src={cover}
-                  alt={titleText}
-                  portrait
-                  cropPosition={item?.cover_crop_position}
-                />
-              </div>
-              <div className="truncate px-2 py-1.5 text-xs font-medium text-gray-700">
-                {titleText}
-              </div>
-            </div>
-          </Popper>
-          <Popper
             open={Boolean(similarAnchorEl)}
             anchorEl={similarAnchorEl}
             placement="left-end"
@@ -962,8 +907,11 @@ export default function JavCard(props) {
                       const javlibraryHref = encodedCode
                         ? `https://www.javlibrary.com/cn/vl_searchbyid.php?keyword=${encodedCode}`
                         : ''
-                      const jlRating = similarJlRatings[normalizeRatingCode(row.code)]
-                      const hasJlRating = Number.isFinite(jlRating)
+                      const storedJlRating =
+                        Number(row.jl_rating) > 0 ? Number(row.jl_rating) : null
+                      const cachedJlRating = similarJlRatings[normalizeRatingCode(row.code)]
+                      const jlRating = storedJlRating ?? cachedJlRating
+                      const hasJlRating = Number.isFinite(jlRating) && jlRating !== null
                       const displayRating = hasJlRating
                         ? jlRating
                         : Number(row.rating) > 0
@@ -1058,6 +1006,29 @@ export default function JavCard(props) {
                             >
                               {getJavDisplayTitle(row, translateTitle)}
                             </div>
+                            {Array.isArray(row?.reasons) && row.reasons.length > 0 ? (
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                                {row.reasons.slice(0, 3).map((reason, reasonIndex) => {
+                                  const kindLabel =
+                                    {
+                                      idol: zh('演员', 'Idol'),
+                                      series: zh('系列', 'Series'),
+                                      studio: zh('片商', 'Studio'),
+                                      tag: zh('标签', 'Tag'),
+                                    }[reason?.kind] || ''
+                                  const label = `${kindLabel}${kindLabel ? '·' : ''}${reason?.name || ''}`
+                                  return (
+                                    <span
+                                      key={`${reason?.kind || 'reason'}-${reason?.name || reasonIndex}`}
+                                      className="max-w-full truncate rounded bg-blue-50 px-1 py-px text-[10px] leading-4 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                                      title={label}
+                                    >
+                                      {label}
+                                    </span>
+                                  )
+                                })}
+                              </div>
+                            ) : null}
                           </div>
                           {javdbHref || javlibraryHref ? (
                             <span className="flex shrink-0 items-center gap-1">
@@ -1105,15 +1076,22 @@ export default function JavCard(props) {
                             className="flex shrink-0 items-center gap-0.5 text-xs font-semibold text-amber-600"
                             title={
                               hasJlRating
-                                ? zh('JavLibrary 评分', 'JavLibrary rating')
-                                : zh('JavDB 评分', 'JavDB rating')
+                                ? zh(
+                                    `JavLibrary 评分 ${jlRating.toFixed(1)} / 10`,
+                                    `JavLibrary rating ${jlRating.toFixed(1)} / 10`
+                                  )
+                                : zh(
+                                    `JavDB 评分 ${displayRating > 0 ? displayRating.toFixed(1) : '—'} / 5`,
+                                    `JavDB rating ${displayRating > 0 ? displayRating.toFixed(1) : '—'} / 5`
+                                  )
                             }
                           >
                             <StarRoundedIcon sx={{ fontSize: 14 }} />
+                            {/* JavLibrary scores are out of 10, JavDB out of 5. */}
                             {displayRating > 0 ? displayRating.toFixed(1) : '—'}
-                            {hasJlRating ? (
-                              <span className="text-[9px] font-normal text-gray-400">JL</span>
-                            ) : null}
+                            <span className="text-[9px] font-normal text-gray-400">
+                              {hasJlRating ? '/10 JL' : '/5'}
+                            </span>
                           </span>
                         </div>
                       )

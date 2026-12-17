@@ -172,12 +172,12 @@ for (const fromDetail of [false, true]) {
         71
       )
       assert.ok(Math.abs(await evaluate('window.scrollY - window.beforeDeleteScroll')) <= 2)
-      // An explicit refresh still reloads a single page.
+      // An explicit refresh still reloads a single page at the current page.
       await evaluate(
         'window.revisitLoad = window.testStore.getState().loadJavs({force:true}); void 0'
       )
       await waitFor('window.testStore.getState().javItems.length === 24')
-      assert.deepEqual(await evaluate('window.javListRequests.at(-1)'), { limit: 24, offset: 0 })
+      assert.deepEqual(await evaluate('window.javListRequests.at(-1)'), { limit: 24, offset: 24 })
       assert.deepEqual(await evaluate('window.appErrors'), [])
     }
   )

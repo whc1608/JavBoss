@@ -19,6 +19,7 @@ export default function JavDetail(props) {
     detailView,
     handlePlay,
     handlePlayOnline,
+    handlePlayTrailer,
     onOpenJavFavorites,
     setEditorOpen,
     favoriteRating,
@@ -75,6 +76,7 @@ export default function JavDetail(props) {
         onScrollChange={detailView.onScrollChange}
         onPlay={handlePlay}
         onPlayOnline={handlePlayOnline}
+        onPlayTrailer={handlePlayTrailer}
         onOpenFavorites={() => onOpenJavFavorites?.(item)}
         onEdit={() => setEditorOpen(true)}
         favoriteRating={favoriteRating}
