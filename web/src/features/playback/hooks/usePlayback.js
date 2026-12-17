@@ -1,5 +1,6 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef, useLayoutEffect } from 'react'
 import { zh } from '@/utils/i18n'
+import { pickPreviewSource, isLocalFileMissingError } from '@/features/playback/trailerPlayback'
 import usePlaybackCapabilities from '@/features/playback/hooks/usePlaybackCapabilities'
 import { canOpenAlternatePlayer } from '@/utils/playbackCapabilities'
 import {
@@ -12,6 +13,17 @@ import { getErrorMessage } from '@/utils/errors'
 import { confirmLargePlaylist } from '@/features/playback/model'
 import { fetchJavOnlineStream } from '@/features/jav/api'
 import {
+  clearTrailerSourceCache,
+  getCachedTrailerSource,
+  isTrailerSourceFailed,
+  markTrailerSourceFailed,
+  setCachedTrailerSource,
+} from '@/features/playback/trailerSourceCache'
+import {
+  isPlayableOnlineSource,
+  selectOnlineSource,
+} from '@/features/playback/onlineSourceSelection'
+import {
   isJavBossExtensionReady,
   isOnlineStreamBridgeReady,
   isOnlineStreamUserscriptReady,
@@ -19,6 +31,10 @@ import {
   resolveOnlineStreamViaUserscript,
 } from '@/utils/onlineStream'
 import { useStore } from '@/store'
+
+// Shared across mounts so the detail-page prefetch and the first click share
+// one provider round trip instead of racing each other.
+const trailerInflight = new Map()
 
 export default function usePlayback({ showCenterToast, showToast }) {
   const [javVideoPickerOpen, setJavVideoPickerOpen] = useState(false)
@@ -212,7 +228,7 @@ export default function usePlayback({ showCenterToast, showToast }) {
   }, [])
 
   const playVideoWith = useCallback(
-    (video, player) => {
+    (video, player, item = null) => {
       if (!video) return
       if (player === 'browser') {
         openBrowserPlaylist([video])
@@ -228,13 +244,26 @@ export default function usePlayback({ showCenterToast, showToast }) {
       const useSystemPlayer = player === 'system'
       const action = useSystemPlayer ? openVideoFile : playVideoFile
       action(payload).catch((err) => {
+        const message = getErrorMessage(err)
+        if (item && isLocalFileMissingError(err)) {
+          const fallback = window.confirm(
+            zh(
+              '本地影片文件不存在或已被移动，是否播放在线预告片？',
+              'The local video file is missing. Play the online trailer instead?'
+            )
+          )
+          if (fallback) {
+            trailerPlayRef.current?.(item)
+            return
+          }
+        }
         console.error(
           useSystemPlayer
             ? zh('打开文件失败', 'Failed to open file')
             : zh('播放文件失败', 'Failed to play file'),
           err
         )
-        showCenterToast(getErrorMessage(err))
+        showCenterToast(message)
       })
     },
     [getVideoDirPath, getVideoRelPath, showCenterToast, openBrowserPlaylist]
@@ -282,13 +311,13 @@ export default function usePlayback({ showCenterToast, showToast }) {
   )
 
   const handleOpenPlayer = useCallback(
-    (video) => {
+    (video, item = null) => {
       const choices = getVideoLocationChoices(video)
       if (choices.length > 1) {
         openLocationPicker(video, 'play', choices)
         return
       }
-      playVideoWith(choices[0] || video, defaultPlayer)
+      playVideoWith(choices[0] || video, defaultPlayer, item)
     },
     [defaultPlayer, getVideoLocationChoices, openLocationPicker, playVideoWith]
   )
@@ -391,28 +420,33 @@ export default function usePlayback({ showCenterToast, showToast }) {
       }
       const target = video || videos[0]
       if (target) {
-        handleOpenPlayer(target)
+        handleOpenPlayer(target, item)
       }
     },
     [playVideos, showCenterToast, handleOpenPlayer]
   )
 
-  const handleJavOnlinePlay = useCallback(
-    async (item) => {
+  const trailerGenerationRef = useRef(0)
+  const trailerPlayRef = useRef(null)
+
+  // Resolve an online source once, shared by "online stream" and "trailer".
+  // Full streams keep the sequential bridge-first order. Trailers run the
+  // bridge and the backend in parallel, prefer an actual trailer, cache the
+  // result, and skip providers that failed moments ago.
+  const resolveOnlineSource = useCallback(
+    async (item, { preferTrailer = false, allowRetryFailure = false } = {}) => {
       const javID = Number(item?.id)
       const code = String(item?.code || '').trim()
       if (!Number.isFinite(javID) || javID <= 0 || !code) {
-        showCenterToast(
+        throw new Error(
           zh(
             '该条目缺少番号，无法匹配在线片源',
             'This item has no code, so no online stream can be matched'
           )
         )
-        return
       }
-      try {
-        // Browser bridges can reach the full-video players, while the backend
-        // worker serves a sample stream when the providers block the relay.
+
+      if (!preferTrailer) {
         let source = null
         let bridgeError = null
         if (isJavBossExtensionReady()) {
@@ -428,58 +462,222 @@ export default function usePlayback({ showCenterToast, showToast }) {
             bridgeError = err
           }
         }
-        if (!source?.stream_url && !source?.iframe_url) {
+        if (!isPlayableOnlineSource(source)) {
           try {
             source = await fetchJavOnlineStream(javID)
           } catch (err) {
             if (!bridgeError) throw err
           }
         }
-        if (!source?.stream_url && !source?.iframe_url) {
+        if (!isPlayableOnlineSource(source)) {
           throw bridgeError || new Error(zh('未找到可用的在线片源', 'No online stream was found'))
         }
-        const provider = String(source.provider || '').trim()
-        const isTrailer = String(source.kind || '').toLowerCase() === 'trailer'
-        const providerLabel = isTrailer
-          ? `${provider || zh('在线片源', 'Online stream')}${zh('（预告片）', ' (Trailer)')}`
-          : provider
-        const streamType =
-          source.stream_type === 'iframe'
-            ? 'iframe'
-            : source.stream_type === 'direct'
-              ? 'direct'
-              : 'hls'
-        openOnlinePlayer(
-          { id: 0, code, filename: providerLabel ? `${code} · ${providerLabel}` : code },
-          {
-            src: source.stream_url || '',
-            streamType,
-            iframeUrl: source.iframe_url || '',
-            referer: source.referer || '',
-            provider: providerLabel,
-            pageUrl: source.page_url || '',
-          }
-        )
-      } catch (err) {
-        const message = getErrorMessage(err)
-        // A verification-required message carries the provider page; show it in
-        // a dialog so the link can be opened or copied instead of a transient toast.
-        const verification = message.match(/https?:\/\/[^\s，。；、）)]+/)
-        if (verification && message.includes('验证')) {
-          setOnlineVerificationUrl(verification[0])
-          return
+        return { code, source }
+      }
+
+      const cacheKey = `${code.toLowerCase()}:${javID}`
+      const cached = getCachedTrailerSource(cacheKey)
+      if (cached) return { code, source: cached }
+
+      const inflight = trailerInflight.get(cacheKey)
+      if (inflight) {
+        return { code, source: await inflight }
+      }
+
+      const buildTasks = () => {
+        const tasks = []
+        if (isJavBossExtensionReady() && !isTrailerSourceFailed(cacheKey, 'extension')) {
+          tasks.push({
+            key: 'extension',
+            promise: resolveOnlineStreamViaExtension(code).catch((error) => {
+              markTrailerSourceFailed(cacheKey, 'extension')
+              throw error
+            }),
+          })
+        } else if (
+          isOnlineStreamUserscriptReady() &&
+          !isTrailerSourceFailed(cacheKey, 'userscript')
+        ) {
+          tasks.push({
+            key: 'userscript',
+            promise: resolveOnlineStreamViaUserscript(code).catch((error) => {
+              markTrailerSourceFailed(cacheKey, 'userscript')
+              throw error
+            }),
+          })
         }
-        const hint = isOnlineStreamBridgeReady()
-          ? ''
-          : zh(
-              '（安装 JavBoss 助手扩展，或在 Tampermonkey 中安装「JavBoss 在线片源助手」脚本后可在页面内播放）',
-              ' (Install the JavBoss extension or the JavBoss online stream userscript to play in the page)'
-            )
-        showCenterToast(`${message}${hint}`)
+        if (!isTrailerSourceFailed(cacheKey, 'backend')) {
+          tasks.push({
+            key: 'backend',
+            promise: fetchJavOnlineStream(javID).catch((error) => {
+              markTrailerSourceFailed(cacheKey, 'backend')
+              throw error
+            }),
+          })
+        }
+        return tasks
+      }
+
+      const task = (async () => {
+        let tasks = buildTasks()
+        if (!tasks.length && allowRetryFailure) {
+          clearTrailerSourceCache(cacheKey)
+          tasks = buildTasks()
+        }
+        if (!tasks.length) {
+          throw new Error(
+            zh('在线片源暂时不可用，请稍后重试', 'Online sources are temporarily unavailable')
+          )
+        }
+        const { source } = await selectOnlineSource(tasks, {
+          preferTrailer: true,
+          graceMs: 2500,
+        })
+        if (isPlayableOnlineSource(source)) {
+          setCachedTrailerSource(cacheKey, source)
+        }
+        return source
+      })()
+      trailerInflight.set(cacheKey, task)
+      try {
+        const source = await task
+        return { code, source }
+      } finally {
+        trailerInflight.delete(cacheKey)
       }
     },
-    [openOnlinePlayer, showCenterToast]
+    []
   )
+
+  const onlineSourceToPlayer = useCallback((code, source) => {
+    const provider = String(source.provider || '').trim()
+    const isTrailer = String(source.kind || '').toLowerCase() === 'trailer'
+    const providerLabel = isTrailer
+      ? `${provider || zh('在线片源', 'Online stream')}${zh('（预告片）', ' (Trailer)')}`
+      : provider
+    const streamType =
+      source.stream_type === 'iframe'
+        ? 'iframe'
+        : source.stream_type === 'direct'
+          ? 'direct'
+          : 'hls'
+    return [
+      { id: 0, code, filename: providerLabel ? `${code} · ${providerLabel}` : code },
+      {
+        src: source.stream_url || '',
+        streamType,
+        iframeUrl: source.iframe_url || '',
+        referer: source.referer || '',
+        provider: providerLabel,
+        pageUrl: source.page_url || '',
+        qualities: source.qualities || null,
+      },
+    ]
+  }, [])
+
+  const handleOnlineResolveError = useCallback(
+    (err) => {
+      const message = getErrorMessage(err)
+      const verification = message.match(/https?:\/\/[^\s，。；、）)]+/)
+      if (verification && message.includes('验证')) {
+        setOnlineVerificationUrl(verification[0])
+        return
+      }
+      const hint = isOnlineStreamBridgeReady()
+        ? ''
+        : zh(
+            '（安装 JavBoss 助手扩展，或在 Tampermonkey 中安装「JavBoss 在线片源助手」脚本后可在页面内播放）',
+            ' (Install the JavBoss extension or the JavBoss online stream userscript to play in the page)'
+          )
+      showCenterToast(`${message}${hint}`)
+    },
+    [showCenterToast]
+  )
+
+  const handleJavOnlinePlay = useCallback(
+    async (item) => {
+      trailerGenerationRef.current += 1
+      try {
+        const { code, source } = await resolveOnlineSource(item)
+        openOnlinePlayer(...onlineSourceToPlayer(code, source))
+      } catch (err) {
+        handleOnlineResolveError(err)
+      }
+    },
+    [resolveOnlineSource, onlineSourceToPlayer, openOnlinePlayer, handleOnlineResolveError]
+  )
+
+  // Warm the source cache while the detail page is open so the first click
+  // starts playback instead of waiting for the provider round trip.
+  const prefetchJavTrailer = useCallback(
+    (item) => {
+      const code = String(item?.code || '').trim()
+      const javID = Number(item?.id)
+      if (!code || !Number.isFinite(javID) || javID <= 0) return
+      const cacheKey = `${code.toLowerCase()}:${javID}`
+      if (getCachedTrailerSource(cacheKey)) return
+      resolveOnlineSource(item, { preferTrailer: true }).catch(() => {})
+    },
+    [resolveOnlineSource]
+  )
+
+  // Trailer-first, instant-open playback: pop the player immediately in a
+  // pending state, then resolve the source in the background and inject it.
+  const handleJavTrailerPlay = useCallback(
+    (item) => {
+      const code = String(item?.code || '').trim()
+      if (!code) {
+        showCenterToast(zh('该条目缺少番号，无法匹配在线片源', 'This item has no code'))
+        return
+      }
+      const javID = Number(item?.id)
+      const cacheKey = Number.isFinite(javID) && javID > 0 ? `${code.toLowerCase()}:${javID}` : ''
+      const generation = ++trailerGenerationRef.current
+      openOnlinePlayer(
+        { id: 0, code, filename: `${code} · ${zh('正在解析片源', 'Resolving source')}` },
+        { pending: true, provider: zh('预告片', 'Trailer') }
+      )
+      const load = async () => {
+        try {
+          const resolved = await resolveOnlineSource(item, {
+            preferTrailer: true,
+            allowRetryFailure: true,
+          })
+          if (generation !== trailerGenerationRef.current) return
+          const source = pickPreviewSource([resolved.source])
+          if (!source) throw new Error(zh('未找到可用的在线片源', 'No online stream was found'))
+          openOnlinePlayer(...onlineSourceToPlayer(resolved.code, source))
+        } catch (err) {
+          if (generation !== trailerGenerationRef.current) return
+          const message = getErrorMessage(err)
+          if (message.includes('验证') && message.match(/https?:\/\//)) {
+            setOnlineVerificationUrl(message.match(/https?:\/\/[^\s，。；、）)]+/)[0])
+          }
+          // Keep the error in the player so the user can retry or close.
+          setPlayerOnline({
+            pending: true,
+            provider: zh('预告片', 'Trailer'),
+            error: message,
+            onRetry: () => {
+              if (cacheKey) clearTrailerSourceCache(cacheKey)
+              handleJavTrailerPlay(item)
+            },
+          })
+        }
+      }
+      void load()
+    },
+    [openOnlinePlayer, resolveOnlineSource, onlineSourceToPlayer, showCenterToast]
+  )
+
+  useLayoutEffect(() => {
+    trailerPlayRef.current = handleJavTrailerPlay
+  }, [handleJavTrailerPlay])
+
+  const closePlayerWithTrailerCancel = useCallback(() => {
+    trailerGenerationRef.current += 1
+    closePlayer()
+  }, [closePlayer])
 
   const handleJavOpenFile = useCallback(
     (video, item) => {
@@ -754,6 +952,9 @@ export default function usePlayback({ showCenterToast, showToast }) {
     playVideos,
     handleJavPlay,
     handleJavOnlinePlay,
+    handleJavTrailerPlay,
+    prefetchJavTrailer,
+    closePlayerWithTrailerCancel,
     handleJavOpenFile,
     handleJavRevealFile,
     openVideoScreenshots,

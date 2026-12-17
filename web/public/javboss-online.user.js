@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         JavBoss 在线片源助手
 // @namespace    https://github.com/whc1608/JavBoss
-// @version      1.5.0
+// @version      1.6.0
 // @description  为 JavBoss 页面解析并播放在线片源，无需安装浏览器扩展
 // @updateURL    http://localhost:8655/javboss-online.user.js
 // @downloadURL  http://localhost:8655/javboss-online.user.js
@@ -9,14 +9,14 @@
 // @match        http://127.0.0.1/*
 // @match        https://localhost/*
 // @match        https://127.0.0.1/*
-// @match        https://missav123.com/*
-// @match        https://www.missav123.com/*
+// @match        https://missav.ws/*
+// @match        https://www.missav.ws/*
 // @match        https://123av.com/*
 // @match        https://jable.tv/*
 // @match        https://www.jable.tv/*
 // @match        https://www.javlibrary.com/*
 // @match        https://javlibrary.com/*
-// @connect      missav123.com
+// @connect      missav.ws
 // @connect      123av.com
 // @connect      www.javlibrary.com
 // @connect      *
@@ -44,7 +44,7 @@
   const RELATED_CACHE_TTL = 30 * 24 * 60 * 60 * 1000
   const JL_CACHE_TTL = 30 * 24 * 60 * 60 * 1000
   const MISSING_PERMISSION =
-    '在线片源脚本无法访问视频站点，请在 Tampermonkey 中允许该脚本连接 missav123.com 与 123av.com'
+    '在线片源脚本无法访问视频站点，请在 Tampermonkey 中允许该脚本连接 missav.ws 与 123av.com'
 
   function challengeError(url) {
     const target = String(url || '').trim()
@@ -327,12 +327,12 @@
     return [
       {
         provider: 'MissAV',
-        pageURL: `https://missav123.com/cn/${slug}`,
+        pageURL: `https://missav.ws/cn/${slug}`,
         parse: (html) => parseMissavDocument(html, slug),
       },
       {
         provider: 'MissAV',
-        pageURL: `https://missav123.com/cn/${slug}-chinese-subtitle`,
+        pageURL: `https://missav.ws/cn/${slug}-chinese-subtitle`,
         parse: (html) => parseMissavDocument(html, slug),
       },
     ]
@@ -436,7 +436,7 @@
   }
 
   function isProviderHost() {
-    return /missav123\.com$/i.test(location.hostname) || /123av\.com$/i.test(location.hostname)
+    return /missav\.ws$/i.test(location.hostname) || /123av\.com$/i.test(location.hostname)
   }
 
   function providerSlug() {
@@ -461,7 +461,7 @@
     for (let attempt = 0; attempt < 12; attempt += 1) {
       if (providerPageChallenged()) return { challenged: true }
       const html = String(document.documentElement?.innerHTML || '')
-      if (/missav123\.com$/i.test(location.hostname)) {
+      if (/missav\.ws$/i.test(location.hostname)) {
         const url = parseMissavDocument(html, slug)
         if (url) {
           return {
@@ -742,7 +742,7 @@
     }
     let tab = null
     try {
-      tab = GM_openInTab(`https://missav123.com/cn/${slug}`, {
+      tab = GM_openInTab(`https://missav.ws/cn/${slug}`, {
         active: true,
         insert: true,
         setParent: true,

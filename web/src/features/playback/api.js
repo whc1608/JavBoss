@@ -78,6 +78,29 @@ export async function resolveVideoSubtitle(
   }
 }
 
+// Online playback has no video record, so subtitles resolve by JAV code.
+export async function resolveJavSubtitle(code, signal, manual = false, options = {}) {
+  const res = await apiFetch('/jav/subtitles/resolve', {
+    method: 'POST',
+    headers: jsonHeaders,
+    signal,
+    body: JSON.stringify({ code, format: 'vtt', manual, ...options }),
+  })
+  if (res.status === 204) return { status: res.headers.get('X-Subtitle-Status') }
+  if (!res.ok) throw await apiError(res)
+  if (!res.headers.get('Content-Type')?.startsWith('text/vtt'))
+    throw new Error('Invalid subtitle response')
+  return {
+    blob: await res.blob(),
+    status: 'ready',
+    language: res.headers.get('X-Subtitle-Language'),
+    source: res.headers.get('X-Subtitle-Source'),
+    filename: decodeURIComponent(res.headers.get('X-Subtitle-Filename') || ''),
+    key: decodeURIComponent(res.headers.get('X-Subtitle-Key') || ''),
+    downloaded: res.headers.get('X-Subtitle-Downloaded') === 'true',
+  }
+}
+
 export async function fetchWatchedTimes({ videoIds, javIds }, signal) {
   const query = new URLSearchParams()
   if (videoIds.length) query.set('video_ids', videoIds.join(','))

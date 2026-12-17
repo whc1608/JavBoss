@@ -136,3 +136,15 @@ export function normalizeWatchTimeIconMinutes(value) {
   const minutes = Number(value)
   return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : DEFAULT_WATCH_TIME_ICON_MINUTES
 }
+
+export function getWatchIconFills(totalMs, minutesPerIcon) {
+  const total = Number(totalMs)
+  const minutes = Number(minutesPerIcon)
+  const span =
+    (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_WATCH_TIME_ICON_MINUTES) * 60000
+  const watched = Number.isFinite(total) && total > 0 ? total : 0
+  return [0, 1, 2].map((index) => {
+    const progress = Math.min(1, Math.max(0, watched / span - index))
+    return { clipPath: `inset(0 ${100 - progress * 100}% 0 0)`, progress }
+  })
+}

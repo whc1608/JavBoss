@@ -3,7 +3,7 @@ import { Fade } from '@mui/material'
 import PlayCircleFilledIcon from '@mui/icons-material/PlayCircleFilled'
 import { zh } from '@/utils/i18n'
 import { useStore } from '@/store'
-import { normalizeWatchTimeIconMinutes } from '@/features/playback/watchTime'
+import { getWatchIconFills, normalizeWatchTimeIconMinutes } from '@/features/playback/watchTime'
 
 export default function WatchTimeIcons({ watchedMs, entityType, entityId, compact = false }) {
   const iconSize = compact ? 12 : 16
@@ -18,6 +18,7 @@ export default function WatchTimeIcons({ watchedMs, entityType, entityId, compac
   const value = Number(watchedMs)
   const totalMs = Math.max(latest, Number.isFinite(value) && value > 0 ? value : 0)
   if (totalMs === 0) return null
+  const fills = getWatchIconFills(totalMs, minutesPerIcon)
   const totalSeconds = Math.floor(totalMs / 1000)
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor(totalSeconds / 60) % 60
@@ -39,8 +40,7 @@ export default function WatchTimeIcons({ watchedMs, entityType, entityId, compac
         aria-label={label}
         className={`watch-time-icons inline-flex shrink-0 items-center text-teal-600 dark:text-teal-300 ${compact ? 'gap-px' : 'gap-0.5'}`}
       >
-        {[0, 1, 2].map((index) => {
-          const progress = Math.min(1, Math.max(0, totalMs / (minutesPerIcon * 60000) - index))
+        {fills.map(({ clipPath, progress }, index) => {
           return (
             <span
               key={index}
@@ -59,7 +59,7 @@ export default function WatchTimeIcons({ watchedMs, entityType, entityId, compac
                 viewBox="2 2 20 20"
                 className="absolute inset-0 text-teal-600 dark:text-teal-300"
                 sx={{ fontSize: iconSize }}
-                style={{ clipPath: `inset(0 ${100 - progress * 100}% 0 0)` }}
+                style={{ clipPath }}
               />
             </span>
           )

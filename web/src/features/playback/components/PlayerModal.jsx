@@ -23,6 +23,8 @@ import {
 import { zh } from '@/utils/i18n'
 import AppModal from '@/shared/ui/AppModal'
 import { getErrorMessage } from '@/utils/errors'
+import { isLocalFileMissingError } from '@/features/playback/trailerPlayback'
+import { normalizeOnlineQualities, qualitySourceUrl } from '@/features/playback/onlineQualities'
 import { selectPlaybackSource, startBrowserPlayback } from '@/utils/browserPlayback'
 import { startOnlineHlsPlayback } from '@/utils/onlineHls'
 import { startWatchTracking } from '@/features/playback/watchTime'
@@ -35,6 +37,7 @@ import {
   createPlaybackSession,
   reportPlaybackSession,
   resolveVideoSubtitle,
+  resolveJavSubtitle,
   fetchVideoSubtitleSettings,
   updateVideoSubtitleSelection,
 } from '@/features/playback/api'
@@ -74,16 +77,18 @@ export default function PlayerModal({
   resumePlayback = true,
   subtitleEnabled = false,
   onClose,
+  onPlayTrailer = null,
   hotkeys = null,
   showHotkeyHint = true,
 }) {
   const isOpen = Boolean(video)
   // Online playback has no local file, so it skips stream probing, resume
   // tracking, watch-time sessions, and screenshots.
-  const isOnline = Boolean(online?.src || online?.iframeUrl)
+  const isOnline = Boolean(online?.src || online?.iframeUrl || online?.pending)
   const playerWindow = usePlayerWindow(isOpen)
   const [player, setPlayer] = useState(null)
   const [onlineIframeUrl, setOnlineIframeUrl] = useState('')
+  const [selectedQuality, setSelectedQuality] = useState('')
   const activePlaybackRef = useRef(null)
   const stopSourceRef = useRef(null)
   const stopSubtitlesRef = useRef(null)
@@ -169,12 +174,16 @@ export default function PlayerModal({
       setLoadingPlayback(false)
       setPlaybackError('')
       setScreenshotNotice('')
+      const qualityOptions = normalizeOnlineQualities(online?.qualities)
+      const streamSrc = qualityOptions.length
+        ? qualitySourceUrl(qualityOptions, selectedQuality)
+        : online.src
       setPlaybackInfo({
         video,
         sources: [
           {
             kind: online.iframeUrl ? 'iframe' : online.streamType === 'direct' ? 'direct' : 'hls',
-            src: online.iframeUrl || online.src,
+            src: online.iframeUrl || streamSrc,
             mime_type: online.iframeUrl
               ? ''
               : online.streamType === 'direct'
@@ -220,7 +229,12 @@ export default function PlayerModal({
     return () => {
       cancelled = true
     }
-  }, [video, isOnline, online])
+  }, [video, isOnline, online, selectedQuality])
+
+  // Reset the chosen quality whenever a new online source is opened.
+  useEffect(() => {
+    setSelectedQuality('')
+  }, [online?.src, online?.iframeUrl])
 
   useEffect(() => {
     if (!isOpen || !videoContainer) return
@@ -583,14 +597,24 @@ export default function PlayerModal({
     setSubtitleStatus('')
     const playback = activePlaybackRef.current
     if (!playback || playback.video !== video || player?.isDisposed()) return
+    const videoId = Number(video?.id)
+    const onlineCode = String(video?.code || '').trim()
+    const hasVideoRecord = Number.isFinite(videoId) && videoId > 0
+    if (!hasVideoRecord && !onlineCode) return
     let resultTimer = null
     const stopLoading = startSubtitleLoading(player, {
       autoDownload: subtitleEnabled,
-      getSettings: (signal) => fetchVideoSubtitleSettings(video.id, signal),
-      saveSelection: (track) => updateVideoSubtitleSelection(video.id, track),
-      // Always ask for existing subtitles; the server gates online downloads.
+      getSettings: hasVideoRecord
+        ? (signal) => fetchVideoSubtitleSettings(videoId, signal)
+        : async () => ({}),
+      saveSelection: hasVideoRecord
+        ? (track) => updateVideoSubtitleSelection(videoId, track)
+        : async () => {},
+      // Online playback has no local file; resolve by JAV code instead.
       resolve: (signal, manual, options) =>
-        resolveVideoSubtitle(video.id, playback.locationId, signal, manual, options),
+        hasVideoRecord
+          ? resolveVideoSubtitle(videoId, playback.locationId, signal, manual, options)
+          : resolveJavSubtitle(onlineCode, signal, manual, options),
       onStatus: (status) => {
         if (activePlaybackRef.current !== playback) return
         window.clearTimeout(resultTimer)
@@ -629,16 +653,38 @@ export default function PlayerModal({
   const startupPending =
     !playbackError &&
     (loadingPlayback ||
+      (online?.pending && !online.error) ||
       playbackInfo?.video !== video ||
       (selectedSource?.src && startupFinishedVideo !== video))
-  const loadingOverlay = startupPending ? (
+  const qualityOptions = normalizeOnlineQualities(online?.qualities)
+  const trailerError = online?.pending ? online.error || '' : ''
+  const loadingOverlay = trailerError ? (
+    <div
+      data-player-loading
+      role="alert"
+      className="player-loading absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 p-6 text-center text-sm text-slate-300"
+    >
+      <span>{trailerError}</span>
+      {typeof online.onRetry === 'function' ? (
+        <button
+          type="button"
+          onClick={online.onRetry}
+          className="rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-500"
+        >
+          {zh('重试', 'Retry')}
+        </button>
+      ) : null}
+    </div>
+  ) : startupPending ? (
     <div
       data-player-loading
       role="status"
       className="player-loading absolute inset-0 z-20 flex flex-col items-center justify-center gap-4 text-sm text-slate-300"
     >
       <CircularProgress size={28} thickness={3} color="inherit" aria-hidden="true" />
-      {zh('正在加载视频…', 'Loading video...')}
+      {online?.pending
+        ? zh('预告片加载中…', 'Loading trailer...')
+        : zh('正在加载视频…', 'Loading video...')}
     </div>
   ) : null
   const subtitleStatusText =
@@ -772,6 +818,27 @@ export default function PlayerModal({
                   player.el()
                 )
               : null}
+            {isOnline &&
+            !online?.iframeUrl &&
+            qualityOptions.length > 1 &&
+            player &&
+            !player.isDisposed()
+              ? createPortal(
+                  <select
+                    aria-label={zh('画质', 'Quality')}
+                    value={selectedQuality || qualityOptions[0].quality}
+                    onChange={(event) => setSelectedQuality(event.target.value)}
+                    className="absolute right-3 top-3 z-10 rounded border border-white/20 bg-black/60 px-2 py-1 text-xs text-white outline-none"
+                  >
+                    {qualityOptions.map((option) => (
+                      <option key={option.quality} value={option.quality}>
+                        {option.quality.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>,
+                  player.el()
+                )
+              : null}
             {player && !player.isDisposed()
               ? createPortal(loadingOverlay, player.el())
               : loadingOverlay}
@@ -782,7 +849,16 @@ export default function PlayerModal({
                       role="alert"
                       className="max-w-lg text-center text-sm leading-6 text-red-200"
                     >
-                      {playbackError}
+                      <div>{playbackError}</div>
+                      {onPlayTrailer && isLocalFileMissingError(playbackError) ? (
+                        <button
+                          type="button"
+                          onClick={() => onPlayTrailer(video)}
+                          className="mt-4 rounded bg-blue-600 px-4 py-2 text-white hover:bg-blue-500"
+                        >
+                          {zh('播放在线预告片', 'Play online trailer')}
+                        </button>
+                      ) : null}
                     </div>
                   </div>,
                   player.el()
@@ -807,7 +883,11 @@ export default function PlayerModal({
           onPointerDown={(event) => playerWindow.onResizeStart(event, direction)}
         />
       ))}
-      {subtitleSettingsOpen && subtitleSettingsHost && player && !player.isDisposed()
+      {subtitleSettingsOpen &&
+      subtitleSettingsHost &&
+      player &&
+      !player.isDisposed() &&
+      Number(video.id) > 0
         ? createPortal(
             <SubtitleOffsetSettings
               key={video.id}
