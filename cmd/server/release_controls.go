@@ -38,7 +38,7 @@ func openReleasePageOnStartup(url string, logger *log.Logger) {
 }
 
 func openReleasePage(url string, logger *log.Logger) {
-	if err := util.OpenFile(url); err != nil {
+	if err := util.OpenURL(url); err != nil {
 		logger.Printf("open browser failed: %v", err)
 	}
 }

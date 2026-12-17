@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	dbpkg "javboss/internal/db"
 	"javboss/internal/jav/scrape"
@@ -212,6 +213,8 @@ func TestLookupJavSampleImagesByProviderPreservesTemporaryErrors(t *testing.T) {
 			return nil, temporaryErr
 		case scrape.ProviderJavBus:
 			return nil, scrape.ErrNotFound
+		case scrape.ProviderAvmoo:
+			return nil, scrape.ErrNotFound
 		default:
 			t.Fatalf("unexpected provider: %s", provider.String())
 			return nil, nil
@@ -394,6 +397,344 @@ func TestListSimilarJavs(t *testing.T) {
 				t.Fatalf("status = %d, want %d: %s", response.Code, tc.status, response.Body.String())
 			}
 		})
+	}
+}
+
+func TestResolveJavByCodeUsesScrapedMetadataAndCover(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	enrichDone := make(chan struct{})
+	downloadedURL := ""
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/jav/by-code", func(c *gin.Context) {
+		resolveJavByCodeWithDeps(c, javResolveDependencies{
+			resolveInfo: func(_ context.Context, codes, uncensored []string) (*scrape.JavInfo, error) {
+				if len(codes) != 1 || codes[0] != "MUDR-032" || len(uncensored) != 1 || uncensored[0] != "MUDR-032" {
+					t.Fatalf("resolve codes = %v, uncensored = %v", codes, uncensored)
+				}
+				return &scrape.JavInfo{
+					Code:        "MUDR-032",
+					Title:       "Scraped title",
+					ReleaseUnix: 1700000000,
+					DurationMin: 145,
+					Studio:      "Scraped studio",
+					Series:      "Scraped series",
+					CoverURL:    "https://example.com/hd-cover.jpg",
+					Provider:    scrape.ProviderJavBus,
+				}, nil
+			},
+			downloadCover: func(_ context.Context, _ string, url string) { downloadedURL = url },
+			onEnrichDone:  func() { close(enrichDone) },
+		})
+	})
+
+	body := `{"code":"MUDR-032","title":"Rec title","zh_title":"推荐中文标题","rating":4.5,"cover_url":"https://cdn.example.com/thumb-t.jpg"}`
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/jav/by-code", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+
+	// The POST must return immediately with a minimal record; the Chinese
+	// recommendation title is stored as zh_title so the modal is readable.
+	var immediate models.Jav
+	if err := database.Where("code = ?", "MUDR-032").First(&immediate).Error; err != nil {
+		t.Fatal(err)
+	}
+	if immediate.ZhTitle != "推荐中文标题" {
+		t.Errorf("immediate zh_title = %q, want recommendation title", immediate.ZhTitle)
+	}
+	select {
+	case <-enrichDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background enrichment did not finish")
+	}
+
+	var jav models.Jav
+	if err := database.Preload("Studio").Preload("Series").Where("code = ?", "MUDR-032").First(&jav).Error; err != nil {
+		t.Fatal(err)
+	}
+	if jav.ReleaseUnix != 1700000000 {
+		t.Errorf("release_unix = %d, want 1700000000", jav.ReleaseUnix)
+	}
+	if jav.DurationMin != 145 {
+		t.Errorf("duration_min = %d, want 145", jav.DurationMin)
+	}
+	if jav.Studio == nil || jav.Studio.Name != "Scraped studio" {
+		t.Errorf("studio = %+v, want Scraped studio", jav.Studio)
+	}
+	if jav.Series == nil || jav.Series.Name != "Scraped series" {
+		t.Errorf("series = %+v, want Scraped series", jav.Series)
+	}
+	if jav.ZhTitle != "推荐中文标题" {
+		t.Errorf("zh_title = %q, want recommendation value", jav.ZhTitle)
+	}
+	if jav.Rating != 4.5 {
+		t.Errorf("rating = %v, want recommendation rating 4.5", jav.Rating)
+	}
+	if downloadedURL != "https://example.com/hd-cover.jpg" {
+		t.Errorf("downloaded cover = %q, want scraped high-res URL (not the recommendation thumbnail)", downloadedURL)
+	}
+}
+
+func TestResolveJavByCodeReturnsBeforeScrapeFinishes(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	scrapeStarted := make(chan struct{})
+	releaseScrape := make(chan struct{})
+	enrichDone := make(chan struct{})
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/jav/by-code", func(c *gin.Context) {
+		resolveJavByCodeWithDeps(c, javResolveDependencies{
+			resolveInfo: func(context.Context, []string, []string) (*scrape.JavInfo, error) {
+				close(scrapeStarted)
+				<-releaseScrape
+				return &scrape.JavInfo{Code: "FAST-001", Title: "Scraped", ReleaseUnix: 1700000000}, nil
+			},
+			downloadCover: func(context.Context, string, string) {},
+			onEnrichDone:  func() { close(enrichDone) },
+		})
+	})
+
+	body := `{"code":"FAST-001","title":"中文标题","cover_url":"https://cdn.example.com/thumb-t.jpg"}`
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/jav/by-code", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	done := make(chan struct{})
+	go func() {
+		router.ServeHTTP(response, request)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("POST waited for the background scrape")
+	}
+	select {
+	case <-scrapeStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("background scrape never started")
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var immediate models.Jav
+	if err := database.Where("code = ?", "FAST-001").First(&immediate).Error; err != nil {
+		t.Fatal(err)
+	}
+	if immediate.ZhTitle != "中文标题" {
+		t.Errorf("immediate zh_title = %q, want 中文标题", immediate.ZhTitle)
+	}
+	close(releaseScrape)
+	select {
+	case <-enrichDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background enrichment did not finish")
+	}
+}
+
+func TestResolveJavByCodeFallsBackWhenScrapeFails(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	enrichDone := make(chan struct{})
+	downloadedURL := ""
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/jav/by-code", func(c *gin.Context) {
+		resolveJavByCodeWithDeps(c, javResolveDependencies{
+			resolveInfo:   func(context.Context, []string, []string) (*scrape.JavInfo, error) { return nil, scrape.ErrNotFound },
+			downloadCover: func(_ context.Context, _ string, url string) { downloadedURL = url },
+			onEnrichDone:  func() { close(enrichDone) },
+		})
+	})
+
+	body := `{"code":"ABCD-123","title":"Fallback title","rating":3.5,"cover_url":"https://cdn.example.com/thumb-t.jpg"}`
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/jav/by-code", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	select {
+	case <-enrichDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background enrichment did not finish")
+	}
+
+	var jav models.Jav
+	if err := database.Where("code = ?", "ABCD-123").First(&jav).Error; err != nil {
+		t.Fatal(err)
+	}
+	if jav.ZhTitle != "Fallback title" || jav.Rating != 3.5 {
+		t.Errorf("fallback record = %+v", jav)
+	}
+	if downloadedURL != "https://cdn.example.com/thumb-t.jpg" {
+		t.Errorf("fallback cover = %q, want recommendation thumbnail URL", downloadedURL)
+	}
+}
+
+func TestResolveJavByCodeBackfillsExistingIncompleteRecord(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	incomplete := models.Jav{Code: "MUDR-032", Title: "Old partial title", Rating: 4.0}
+	if err := database.Create(&incomplete).Error; err != nil {
+		t.Fatal(err)
+	}
+	enrichDone := make(chan struct{})
+	resolveCalls := 0
+	downloadedURL := ""
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/jav/by-code", func(c *gin.Context) {
+		resolveJavByCodeWithDeps(c, javResolveDependencies{
+			resolveInfo: func(_ context.Context, codes, _ []string) (*scrape.JavInfo, error) {
+				resolveCalls++
+				if len(codes) != 1 || codes[0] != "MUDR-032" {
+					t.Fatalf("resolve codes = %v", codes)
+				}
+				return &scrape.JavInfo{
+					Code: "MUDR-032", Title: "Scraped title", ReleaseUnix: 1700000000, DurationMin: 145,
+					Studio: "Scraped studio", Series: "Scraped series",
+					CoverURL: "https://example.com/hd-cover.jpg", Provider: scrape.ProviderJavBus,
+				}, nil
+			},
+			downloadCover: func(_ context.Context, _ string, url string) { downloadedURL = url },
+			onEnrichDone:  func() { close(enrichDone) },
+		})
+	})
+
+	body := `{"code":"MUDR-032","title":"Rec title","cover_url":"https://cdn.example.com/thumb-t.jpg"}`
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/jav/by-code", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	var result struct {
+		ID      int64 `json:"id"`
+		Created bool  `json:"created"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ID != incomplete.ID || result.Created {
+		t.Fatalf("result = %+v, want existing id %d created=false", result, incomplete.ID)
+	}
+	select {
+	case <-enrichDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("background backfill did not finish")
+	}
+	if resolveCalls != 1 {
+		t.Errorf("resolve calls = %d, want 1", resolveCalls)
+	}
+
+	var jav models.Jav
+	if err := database.Preload("Studio").Preload("Series").First(&jav, incomplete.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if jav.ReleaseUnix != 1700000000 || jav.DurationMin != 145 {
+		t.Errorf("backfilled release/duration = %d/%d", jav.ReleaseUnix, jav.DurationMin)
+	}
+	if jav.Studio == nil || jav.Series == nil {
+		t.Errorf("backfilled studio/series missing: studio=%+v series=%+v", jav.Studio, jav.Series)
+	}
+	if downloadedURL != "https://example.com/hd-cover.jpg" {
+		t.Errorf("downloaded cover = %q, want high-res URL", downloadedURL)
+	}
+}
+
+func TestResolveJavByCodeDoesNotRescrapeCompleteRecord(t *testing.T) {
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps.database = database
+	deps.bindDatabase(t)
+	t.Cleanup(func() {
+		if sqlDB, err := database.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+
+	complete := models.Jav{Code: "COMP-001", Title: "Complete title", ReleaseUnix: 1600000000, DurationMin: 120}
+	if err := database.Create(&complete).Error; err != nil {
+		t.Fatal(err)
+	}
+	resolveCalls := 0
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/jav/by-code", func(c *gin.Context) {
+		resolveJavByCodeWithDeps(c, javResolveDependencies{
+			resolveInfo: func(context.Context, []string, []string) (*scrape.JavInfo, error) {
+				resolveCalls++
+				return &scrape.JavInfo{Code: "COMP-001", Provider: scrape.ProviderJavBus}, nil
+			},
+			downloadCover: func(context.Context, string, string) {},
+		})
+	})
+
+	body := `{"code":"COMP-001","title":"Rec title","cover_url":"https://cdn.example.com/thumb-t.jpg"}`
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/jav/by-code", strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", response.Code, response.Body.String())
+	}
+	if resolveCalls != 0 {
+		t.Errorf("resolve calls = %d, want 0 for a complete record", resolveCalls)
 	}
 }
 

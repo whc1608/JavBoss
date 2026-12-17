@@ -8,6 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "test": "node --test",
+    "test:file": "node --test --test-concurrency=1",
+    "test:name": "node --test --test-concurrency=1 --test-name-pattern",
     "preview": "vite preview --port 5173",
     "lint": "eslint --max-warnings=0 --ext .js,.jsx src tests",
     "format": "prettier --write \"{src,tests}/**/*.{js,jsx,ts,tsx,css,scss}\"",

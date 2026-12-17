@@ -120,6 +120,10 @@ export function startOnlineHlsPlayback(player, source, { onError, referer = '' }
     enableWorker: false,
     lowLatencyMode: false,
     backBufferLength: 90,
+    maxBufferLength: 30,
+    maxMaxBufferLength: 60,
+    capLevelToPlayerSize: true,
+    startLevel: -1,
   })
 
   hls.on(Hls.Events.MANIFEST_PARSED, () => {

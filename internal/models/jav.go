@@ -103,10 +103,15 @@ type Jav struct {
 	WatchedMS         int64           `json:"watched_ms" gorm:"not null;default:0"`
 	CoverCropPosition float64         `json:"cover_crop_position" gorm:"not null;default:1"`
 	Rating            float64         `json:"rating" gorm:"not null;default:0"`
-	Tags              []JavTag        `json:"tags,omitempty" gorm:"-"`
-	Idols             []JavIdol       `json:"idols,omitempty" gorm:"many2many:jav_idol_map"`
-	Videos            []Video         `json:"videos,omitempty" gorm:"-"`
-	FavoriteCount     int64           `json:"favorite_count" gorm:"-"`
+	// JLRating is the JavLibrary user score (0–10) captured by the browser
+	// scraper; JLRatingAt is the unix time of the last successful capture and
+	// drives the weekly refresh sweep.
+	JLRating      float64   `json:"jl_rating" gorm:"not null;default:0"`
+	JLRatingAt    int64     `json:"jl_rating_at" gorm:"not null;default:0"`
+	Tags          []JavTag  `json:"tags,omitempty" gorm:"-"`
+	Idols         []JavIdol `json:"idols,omitempty" gorm:"many2many:jav_idol_map"`
+	Videos        []Video   `json:"videos,omitempty" gorm:"-"`
+	FavoriteCount int64     `json:"favorite_count" gorm:"-"`
 }
 
 type JavStudio struct {

@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -239,7 +240,20 @@ func getJavItem(c *gin.Context) {
 		respondLocalizedError(c, http.StatusInternalServerError, "加载 JAV 详情失败", "Failed to load JAV details")
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	// The cover file can be replaced by a background scrape. Expose its mtime as
+	// a version so the client requests the new image instead of a cached one.
+	response := struct {
+		*models.Jav
+		CoverVersion int64 `json:"cover_version,omitempty"`
+	}{Jav: item}
+	if cfg := common.CurrentConfig(); cfg != nil {
+		if path, ok := cover.FindPath(cfg.JavCoverDir, item.Code); ok {
+			if info, err := os.Stat(path); err == nil {
+				response.CoverVersion = info.ModTime().UnixNano()
+			}
+		}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // getJavRelatedCover proxies JavDB recommendation thumbnails so they load
@@ -302,10 +316,26 @@ type javResolveByCodeRequest struct {
 	CoverURL string  `json:"cover_url"`
 }
 
-// resolveJavByCode returns a local JAV record for a code. Recommendation rows
-// that are not in the library are created from the recommendation metadata so
-// they open in the in-app detail modal instead of the external site.
+type javResolveDependencies struct {
+	resolveInfo   func(context.Context, []string, []string) (*scrape.JavInfo, error)
+	downloadCover func(context.Context, string, string)
+	onEnrichDone  func()
+}
+
+var javEnriching sync.Map
+
+// resolveJavByCode returns a local JAV record for a code immediately. The
+// recommendation's Chinese title is stored as zh_title so the detail modal can
+// open right away; a background scrape then fills metadata and a full-size
+// cover using the same provider chain as library items.
 func resolveJavByCode(c *gin.Context) {
+	resolveJavByCodeWithDeps(c, javResolveDependencies{
+		resolveInfo:   scrape.ResolveJavByCodes,
+		downloadCover: downloadJavCoverFromURL,
+	})
+}
+
+func resolveJavByCodeWithDeps(c *gin.Context, deps javResolveDependencies) {
 	var req javResolveByCodeRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		respondLocalizedError(c, http.StatusBadRequest, "请求无效", "Invalid request")
@@ -323,35 +353,176 @@ func resolveJavByCode(c *gin.Context) {
 		respondLocalizedError(c, http.StatusInternalServerError, "加载 JAV 失败", "Failed to load JAV")
 		return
 	}
-	if existing != nil {
+	zhTitle := strings.TrimSpace(req.ZhTitle)
+	if zhTitle == "" {
+		zhTitle = strings.TrimSpace(req.Title)
+	}
+
+	// A complete local record needs no work; return it immediately.
+	if existing != nil && !javNeedsRecommendationBackfill(existing) {
 		c.JSON(http.StatusOK, gin.H{"id": existing.ID, "code": existing.Code, "created": false})
 		return
 	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = code
-	}
-	info := &scrape.JavInfo{Code: code, Title: title, Rating: req.Rating, Provider: scrape.ProviderJavDBAPI}
-	record, err := dbpkg.Default().SaveJavInfo(ctx, info)
-	if err != nil {
-		// A concurrent click may have created the record already.
-		if concurrent, lookupErr := dbpkg.Default().GetJavByCode(ctx, code); lookupErr == nil && concurrent != nil {
-			c.JSON(http.StatusOK, gin.H{"id": concurrent.ID, "code": concurrent.Code, "created": false})
+
+	var record *models.Jav
+	created := false
+	if existing != nil {
+		record = existing
+		if zhTitle != "" && existing.ZhTitle == "" {
+			if _, err := dbpkg.Default().UpdateJav(ctx, record.ID, dbpkg.JavUpdateInput{ZhTitle: &zhTitle}, nil); err != nil {
+				logging.Error("set zh title for jav id=%d: %v", record.ID, err)
+			}
+		}
+	} else {
+		info := &scrape.JavInfo{Code: code, Title: code, Rating: req.Rating, Provider: scrape.ProviderJavDBAPI}
+		record, err = dbpkg.Default().SaveJavInfo(ctx, info)
+		if err != nil {
+			// A concurrent click may have created the record already.
+			if concurrent, lookupErr := dbpkg.Default().GetJavByCode(ctx, code); lookupErr == nil && concurrent != nil {
+				c.JSON(http.StatusOK, gin.H{"id": concurrent.ID, "code": concurrent.Code, "created": false})
+				return
+			}
+			logging.Error("create jav for code %s: %v", code, err)
+			respondLocalizedError(c, http.StatusInternalServerError, "创建 JAV 失败", "Failed to create JAV")
 			return
 		}
-		logging.Error("create jav for code %s: %v", code, err)
-		respondLocalizedError(c, http.StatusInternalServerError, "创建 JAV 失败", "Failed to create JAV")
-		return
-	}
-	if zhTitle := strings.TrimSpace(req.ZhTitle); zhTitle != "" {
-		if _, err := dbpkg.Default().UpdateJav(ctx, record.ID, dbpkg.JavUpdateInput{ZhTitle: &zhTitle}, nil); err != nil {
-			logging.Error("set zh title for jav id=%d: %v", record.ID, err)
+		created = true
+		if zhTitle != "" {
+			if _, err := dbpkg.Default().UpdateJav(ctx, record.ID, dbpkg.JavUpdateInput{ZhTitle: &zhTitle}, nil); err != nil {
+				logging.Error("set zh title for jav id=%d: %v", record.ID, err)
+			}
+		}
+		// The recommendation thumbnail keeps the modal from showing a broken
+		// cover while the background scrape runs.
+		if coverURL := strings.TrimSpace(req.CoverURL); coverURL != "" && deps.downloadCover != nil {
+			deps.downloadCover(ctx, code, coverURL)
 		}
 	}
-	if coverURL := strings.TrimSpace(req.CoverURL); coverURL != "" {
-		downloadJavCoverFromURL(ctx, code, coverURL)
+
+	c.JSON(http.StatusOK, gin.H{"id": record.ID, "code": record.Code, "created": created})
+
+	// Scrape off the request path so the modal opens immediately. Set the
+	// zh_title fallback from the recommendation before the scrape may clear it.
+	if _, busy := javEnriching.LoadOrStore(record.ID, true); busy {
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{"id": record.ID, "code": record.Code, "created": true})
+	go backgroundEnrichJav(record.ID, code, zhTitle, deps)
+}
+
+func backgroundEnrichJav(javID int64, code, zhTitle string, deps javResolveDependencies) {
+	defer func() {
+		javEnriching.Delete(javID)
+		if deps.onEnrichDone != nil {
+			deps.onEnrichDone()
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	info, coverURL, scraped := resolveJavInfoForCode(ctx, code, javResolveByCodeRequest{}, code, deps)
+	if !scraped {
+		return
+	}
+	// persistEnrichedJav writes scraped metadata while preserving the
+	// recommendation's Chinese title and the user's manual fields.
+	persistEnrichedJav(ctx, javID, code, info, coverURL, zhTitle, deps)
+}
+
+// javNeedsRecommendationBackfill reports whether a record looks like a partial
+// one created from a recommendation row (missing all scrape-only metadata).
+func javNeedsRecommendationBackfill(item *models.Jav) bool {
+	return item != nil && item.ReleaseUnix == 0 && item.DurationMin == 0 &&
+		item.StudioID == nil && item.SeriesID == nil
+}
+
+// resolveJavInfoForCode runs the normal scrape chain and merges the result with
+// recommendation data. Recommendation metadata is only a fallback when the
+// scrape misses or is unavailable.
+func resolveJavInfoForCode(ctx context.Context, code string, req javResolveByCodeRequest, title string, deps javResolveDependencies) (*scrape.JavInfo, string, bool) {
+	coverURL := strings.TrimSpace(req.CoverURL)
+	info := &scrape.JavInfo{Code: code, Title: title, Rating: req.Rating, Provider: scrape.ProviderJavDBAPI}
+	if deps.resolveInfo == nil {
+		return info, coverURL, false
+	}
+	scrapeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	scraped, err := deps.resolveInfo(scrapeCtx, []string{code}, []string{code})
+	switch {
+	case err != nil:
+		logging.Info("resolve jav by code %s: scrape failed, using recommendation metadata: %v", code, err)
+	case scraped != nil && strings.EqualFold(strings.TrimSpace(scraped.Code), code):
+		info = scraped
+		info.Code = code
+		if strings.TrimSpace(info.Title) == "" {
+			info.Title = title
+		}
+		if info.Rating <= 0 {
+			info.Rating = req.Rating
+		}
+		if fullCover := strings.TrimSpace(info.CoverURL); fullCover != "" {
+			coverURL = fullCover
+		}
+		return info, coverURL, true
+	}
+	return info, coverURL, false
+}
+
+// persistEnrichedJav writes scraped metadata onto a recommendation-created
+// record. The provider's original title replaces the placeholder code, while
+// the recommendation's Chinese title stays in zh_title. Manual user fields are
+// left untouched. The full-size cover replaces the recommendation thumbnail.
+func persistEnrichedJav(ctx context.Context, javID int64, code string, info *scrape.JavInfo, coverURL, zhTitle string, deps javResolveDependencies) {
+	item, err := dbpkg.Default().GetJav(ctx, javID, nil)
+	if err != nil || item == nil {
+		logging.Error("load jav id=%d for enrichment: %v", javID, err)
+		return
+	}
+	updates := dbpkg.JavUpdateInput{}
+	if scrapedTitle := strings.TrimSpace(info.Title); scrapedTitle != "" && !strings.EqualFold(scrapedTitle, code) {
+		updates.Title = &scrapedTitle
+	}
+	if item.ReleaseUnix == 0 && info.ReleaseUnix > 0 {
+		release := info.ReleaseUnix
+		updates.ReleaseUnix = &release
+	}
+	if item.DurationMin == 0 && info.DurationMin > 0 {
+		duration := info.DurationMin
+		updates.DurationMin = &duration
+	}
+	// UpdateJav clears zh_title when the title changes; restore it afterwards.
+	if zhTitle != "" {
+		updates.ZhTitle = &zhTitle
+	}
+	if updates.Title != nil || updates.ReleaseUnix != nil || updates.DurationMin != nil || updates.ZhTitle != nil {
+		if _, err := dbpkg.Default().UpdateJav(ctx, javID, updates, nil); err != nil {
+			logging.Error("persist enrichment for jav id=%d: %v", javID, err)
+		}
+	}
+	if studio := strings.TrimSpace(info.Studio); studio != "" {
+		if _, err := dbpkg.Default().UpdateJavStudioIfMissing(ctx, javID, studio); err != nil {
+			logging.Error("backfill studio for jav id=%d: %v", javID, err)
+		}
+	}
+	if series := strings.TrimSpace(info.Series); series != "" {
+		if _, err := dbpkg.Default().UpdateJavSeriesIfMissing(ctx, javID, series); err != nil {
+			logging.Error("backfill series for jav id=%d: %v", javID, err)
+		}
+	}
+	// Recommendation rows are created without actresses, tags or sample images,
+	// so the enrichment pass has to fill them in as well or the detail modal
+	// keeps showing an empty record.
+	if len(info.Actors) > 0 {
+		if _, err := dbpkg.Default().AppendJavIdolsIfMissingForProvider(ctx, javID, info.Actors, info.Provider); err != nil {
+			logging.Error("backfill idols for jav id=%d: %v", javID, err)
+		}
+	}
+	if images := javSampleImagesToModel(info); len(images) > 0 {
+		if _, err := dbpkg.Default().SetJavSampleImagesIfEmpty(ctx, javID, images); err != nil {
+			logging.Error("backfill sample images for jav id=%d: %v", javID, err)
+		}
+	}
+	if coverURL != "" && deps.downloadCover != nil {
+		deps.downloadCover(ctx, code, coverURL)
+	}
 }
 
 func listSimilarJavs(c *gin.Context) {
@@ -394,14 +565,16 @@ func listSimilarJavs(c *gin.Context) {
 }
 
 type javSimilarFreshItem struct {
-	ID             int64   `json:"id"`
-	Code           string  `json:"code"`
-	Title          string  `json:"title"`
-	ZhTitle        string  `json:"zh_title"`
-	Rating         float64 `json:"rating"`
-	FavoriteRating float64 `json:"favorite_rating"`
-	CoverURL       string  `json:"cover_url"`
-	Local          bool    `json:"local"`
+	ID             int64                    `json:"id"`
+	Code           string                   `json:"code"`
+	Title          string                   `json:"title"`
+	ZhTitle        string                   `json:"zh_title"`
+	Rating         float64                  `json:"rating"`
+	JLRating       float64                  `json:"jl_rating"`
+	FavoriteRating float64                  `json:"favorite_rating"`
+	CoverURL       string                   `json:"cover_url"`
+	Local          bool                     `json:"local"`
+	Reasons        []dbpkg.JavSimilarReason `json:"reasons,omitempty"`
 	// External marks rows that only exist on the online site; the client opens
 	// them through /jav/by-code because they have no library id.
 	External bool `json:"external,omitempty"`
@@ -646,9 +819,11 @@ func lookupJavSampleImagesByProvider(
 	}
 
 	var lookupErrors []error
-	providers := []scrape.Provider{scrape.ProviderJavMenu, scrape.ProviderJavBus}
+	// Avmoo mirrors JavLibrary's catalogue, so it is the sample-image fallback
+	// when the JavBus-family hosts are unreachable.
+	providers := []scrape.Provider{scrape.ProviderJavMenu, scrape.ProviderJavBus, scrape.ProviderAvmoo}
 	if isFC2Code(code) {
-		providers = []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox}
+		providers = []scrape.Provider{scrape.ProviderJavDBAPI, scrape.ProviderAvsox, scrape.ProviderAvmoo}
 	}
 	for _, provider := range providers {
 		info, err := lookup(ctx, code, provider)

@@ -27,6 +27,18 @@ func (store *Store) ListJavTitleTranslationItems(ctx context.Context) ([]models.
 	return items, nil
 }
 
+// ListJavsForRescrape returns the metadata fields needed to decide whether a
+// record is incomplete, for every JAV in the library.
+func (store *Store) ListJavsForRescrape(ctx context.Context) ([]models.Jav, error) {
+	var items []models.Jav
+	if err := store.conn.WithContext(ctx).
+		Select("id", "code", "title", "zh_title", "release_unix", "duration_min", "studio_id", "series_id").
+		Order("id").Find(&items).Error; err != nil {
+		return nil, fmt.Errorf("list javs for rescrape: %w", err)
+	}
+	return items, nil
+}
+
 // GetJavTitleTranslationItem rechecks a queued title without loading its related metadata.
 func (store *Store) GetJavTitleTranslationItem(ctx context.Context, id int64) (*models.Jav, error) {
 	var item models.Jav

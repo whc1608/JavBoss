@@ -15,12 +15,21 @@ import (
 )
 
 const (
+	javxyMainBase   = "https://javxy.cc.cd"
 	javxyWorkerBase = "https://worker.javxy.cc.cd"
 	javxyClientID   = "laosiji-new"
 	javxyCacheTTL   = 20 * time.Minute
 	javxyTimeout    = 20 * time.Second
 	javxyMaxBytes   = 1 << 20
+	javxyStatusTTL  = 5 * time.Minute
 )
+
+// javxyEndpoints returns the trailer API bases in preference order. The main
+// site is tried first; the worker is the fallback when the main site is
+// blocked or rate-limited.
+func javxyEndpoints() []string {
+	return []string{javxyMainBase, javxyWorkerBase}
+}
 
 var (
 	// The worker lists the same sample qualities the JavBoss userscript
@@ -33,7 +42,15 @@ var (
 
 	javxyCacheMu sync.Mutex
 	javxyCache   = make(map[string]cachedSource)
+
+	javxyStatusMu    sync.Mutex
+	javxyStatusCache = make(map[string]javxyStatusEntry)
 )
+
+type javxyStatusEntry struct {
+	available bool
+	expires   time.Time
+}
 
 type javxyResponse struct {
 	Quality   string            `json:"quality"`
@@ -59,40 +76,46 @@ func resolveJavxy(ctx context.Context, code string) (Source, error) {
 	ctx, cancel := context.WithTimeout(ctx, javxyTimeout)
 	defer cancel()
 
-	target := fmt.Sprintf(
-		"%s/api/trailers/%s?client=%s",
-		javxyWorkerBase,
-		url.PathEscape(key),
-		javxyClientID,
-	)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return Source{}, err
-	}
-	req.Header.Set("Accept", "application/json,text/plain,*/*")
-	req.Header.Set("User-Agent", requestUA)
-
-	resp, err := javxyClient.Do(req)
-	if err != nil {
-		return Source{}, err
-	}
-	defer resp.Body.Close()
-
-	switch {
-	case resp.StatusCode == http.StatusTooManyRequests,
-		resp.StatusCode == http.StatusForbidden,
-		resp.StatusCode == http.StatusUnauthorized:
-		return Source{}, ErrBlocked
-	case resp.StatusCode != http.StatusOK:
-		return Source{}, ErrNotFound
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, javxyMaxBytes))
-	if err != nil {
-		return Source{}, err
-	}
 	var payload javxyResponse
-	if err := json.Unmarshal(body, &payload); err != nil {
+	var usedBase string
+	for _, base := range javxyEndpoints() {
+		if !javxyProxyAvailable(base) {
+			continue
+		}
+		target := fmt.Sprintf(
+			"%s/api/trailers/%s?client=%s",
+			base,
+			url.PathEscape(key),
+			javxyClientID,
+		)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Accept", "application/json,text/plain,*/*")
+		req.Header.Set("User-Agent", requestUA)
+
+		resp, err := javxyClient.Do(req)
+		if err != nil {
+			continue
+		}
+		status := resp.StatusCode
+		if status == http.StatusOK {
+			body, readErr := io.ReadAll(io.LimitReader(resp.Body, javxyMaxBytes))
+			resp.Body.Close()
+			if readErr == nil && json.Unmarshal(body, &payload) == nil {
+				usedBase = base
+				break
+			}
+			continue
+		}
+		resp.Body.Close()
+		if status == http.StatusTooManyRequests || status == http.StatusForbidden || status == http.StatusUnauthorized {
+			// The main site is blocking us; fall through to the next endpoint.
+			continue
+		}
+	}
+	if usedBase == "" {
 		return Source{}, ErrNotFound
 	}
 	stream := pickJavxyStream(payload)
@@ -106,13 +129,65 @@ func resolveJavxy(ctx context.Context, code string) (Source, error) {
 	}
 	source := Source{
 		Provider:   provider,
-		PageURL:    "https://javxy.cc.cd/",
+		PageURL:    usedBase + "/",
 		StreamURL:  stream,
 		StreamType: streamTypeOf(stream),
 		Kind:       "trailer",
+		Qualities:  validJavxyQualities(payload),
 	}
 	storeJavxyCached(key, source)
 	return source, nil
+}
+
+// javxyProxyAvailable probes the lightweight proxy status endpoint and caches
+// a negative result briefly. Network errors or unknown responses do not block
+// the actual lookup - only an explicit {"enabled":false} does.
+func javxyProxyAvailable(base string) bool {
+	javxyStatusMu.Lock()
+	entry, ok := javxyStatusCache[base]
+	javxyStatusMu.Unlock()
+	if ok && time.Now().Before(entry.expires) {
+		return entry.available
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	target := fmt.Sprintf("%s/api/trailers/proxy/status?client=%s", base, javxyClientID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return true
+	}
+	resp, err := javxyClient.Do(req)
+	if err != nil {
+		return true
+	}
+	defer resp.Body.Close()
+	available := true
+	if resp.StatusCode == http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		var status struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if json.Unmarshal(body, &status) == nil && status.Enabled != nil && !*status.Enabled {
+			available = false
+		}
+	}
+	javxyStatusMu.Lock()
+	javxyStatusCache[base] = javxyStatusEntry{available: available, expires: time.Now().Add(javxyStatusTTL)}
+	javxyStatusMu.Unlock()
+	return available
+}
+
+func validJavxyQualities(payload javxyResponse) map[string]string {
+	out := make(map[string]string)
+	for quality, stream := range payload.Qualities {
+		if validStreamURL(stream) != "" {
+			out[quality] = stream
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func pickJavxyStream(payload javxyResponse) string {

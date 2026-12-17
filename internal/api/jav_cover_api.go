@@ -32,11 +32,21 @@ func getJavCover(c *gin.Context) {
 	respondLocalizedError(c, http.StatusNotFound, "JAV 封面不存在", "JAV cover was not found")
 }
 
+// normalizeRecommendationCover upgrades recommendation thumbnails to the
+// full-size cover served by the same provider.
+func normalizeRecommendationCover(raw string) string {
+	return cover.NormalizeCoverURL(raw)
+}
+
 // downloadJavCoverFromURL caches a cover provided by a recommendation payload
 // so the detail modal shows it immediately after the item is created.
 func downloadJavCoverFromURL(ctx context.Context, code, coverURL string) {
 	cfg := common.CurrentConfig()
 	if cfg == nil {
+		return
+	}
+	coverURL = normalizeRecommendationCover(coverURL)
+	if coverURL == "" {
 		return
 	}
 	downloadCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

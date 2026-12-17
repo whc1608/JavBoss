@@ -100,6 +100,9 @@ func avmooMovieInfoFromAPI(movie *avmooAPIMovie) *metadata.JavInfo {
 		IsUncensored: &isUncensored,
 		Provider:     metadata.ProviderAvmoo,
 	}
+	if movie.Studio != nil {
+		info.Studio = parseutil.FirstNonEmpty(movie.Studio.StudioName, movie.Studio.StudioNameTW, movie.Studio.StudioNameCN, movie.Studio.StudioNameJA, movie.Studio.StudioNameEN)
+	}
 	if movie.Series != nil {
 		info.Series = parseutil.FirstNonEmpty(movie.Series.SeriesName, movie.Series.SeriesNameTW, movie.Series.SeriesNameCN, movie.Series.SeriesNameJA, movie.Series.SeriesNameEN)
 	}

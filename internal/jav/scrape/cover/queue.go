@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,17 +26,23 @@ import (
 
 // queue coordinates background cover downloads.
 type queue struct {
-	tasks     chan string
-	coverDir  string
-	workers   int
-	providers []scrape.Provider
-	mu        sync.Mutex
-	scheduled map[string]struct{}
+	tasks      chan string
+	forceTasks chan string
+	coverDir   string
+	workers    int
+	providers  []scrape.Provider
+	mu         sync.Mutex
+	scheduled  map[string]struct{}
 }
 
 const (
 	minValidCoverSizeBytes int64 = 5 * 1024
-	coverProviderTimeout         = 8 * time.Second
+	minValidCoverWidth           = 480
+	// Most providers cap covers at ~840px, so a higher early-exit threshold
+	// would probe every provider for every cover and invite rate limiting.
+	minPreferredCoverWidth = 800
+	minRefreshCoverWidth   = 800
+	coverProviderTimeout   = 8 * time.Second
 )
 
 var errInvalidCover = errors.New("invalid cover")
@@ -50,9 +57,10 @@ func newQueue(coverDir string) *queue {
 		return nil
 	}
 	return &queue{
-		tasks:    make(chan string, 5000), // larger buffer to reduce producer blocking
-		coverDir: coverDir,
-		workers:  8,
+		tasks:      make(chan string, 5000), // larger buffer to reduce producer blocking
+		forceTasks: make(chan string, 1024),
+		coverDir:   coverDir,
+		workers:    8,
 		providers: []scrape.Provider{
 			scrape.ProviderJavBus,
 			scrape.ProviderJavDatabase,
@@ -89,19 +97,49 @@ func (m *queue) Enqueue(code string) {
 	if m.tasks == nil {
 		return
 	}
+	if !m.reserve(code) {
+		return
+	}
+	m.tasks <- code
+}
 
+// enqueueForce schedules a cover refresh that ignores an existing file.
+func (m *queue) enqueueForce(code string) {
+	if m == nil {
+		return
+	}
+	code = normalizeCode(code)
+	if code == "" {
+		return
+	}
+	if m.forceTasks == nil {
+		return
+	}
+	if !m.reserveForce(code) {
+		return
+	}
+	m.forceTasks <- code
+}
+
+func (m *queue) reserve(code string) bool {
+	return m.reserveKey(code)
+}
+
+func (m *queue) reserveForce(code string) bool {
+	return m.reserveKey("force:" + code)
+}
+
+func (m *queue) reserveKey(key string) bool {
 	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.scheduled == nil {
 		m.scheduled = make(map[string]struct{})
 	}
-	if _, ok := m.scheduled[code]; ok {
-		m.mu.Unlock()
-		return
+	if _, ok := m.scheduled[key]; ok {
+		return false
 	}
-	m.scheduled[code] = struct{}{}
-	m.mu.Unlock()
-
-	m.tasks <- code
+	m.scheduled[key] = struct{}{}
+	return true
 }
 
 func (m *queue) worker(ctx context.Context) {
@@ -120,46 +158,114 @@ func (m *queue) worker(ctx context.Context) {
 					logging.Error("jav cover: code=%s err=%v", code, err)
 				}
 			}()
+		case code := <-m.forceTasks:
+			func() {
+				defer m.clearScheduledForce(code)
+				if err := handleTaskWithOptions(ctx, m.coverDir, m.providers, code, true); err != nil {
+					logging.Error("jav cover refresh: code=%s err=%v", code, err)
+				}
+			}()
 		}
 	}
 }
 
 func (m *queue) clearScheduled(code string) {
-	if m == nil {
-		return
-	}
 	code = normalizeCode(code)
 	if code == "" {
 		return
 	}
+	m.clearKey(code)
+}
+
+func (m *queue) clearScheduledForce(code string) {
+	code = normalizeCode(code)
+	if code == "" {
+		return
+	}
+	m.clearKey("force:" + code)
+}
+
+func (m *queue) clearKey(key string) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
-	delete(m.scheduled, code)
+	delete(m.scheduled, key)
 	m.mu.Unlock()
 }
 
 func handleTask(ctx context.Context, coverDir string, providers []scrape.Provider, code string) error {
+	return handleTaskWithOptions(ctx, coverDir, providers, code, false)
+}
+
+func handleTaskWithOptions(ctx context.Context, coverDir string, providers []scrape.Provider, code string, force bool) error {
 	code = normalizeCode(code)
 	if code == "" {
 		return errors.New("empty code")
 	}
-	if exists(coverDir, code) {
+	if !force && exists(coverDir, code) {
 		return nil
 	}
+	if !force {
+		return downloadCoverFromProviders(ctx, coverDir, providers, code)
+	}
 
-	if err := downloadCoverFromProviders(ctx, coverDir, providers, code); err != nil {
-		if errors.Is(err, errCoverNotFound) {
-			return nil
-		}
+	oldPath, oldExists := FindPath(coverDir, code)
+	oldWidth, oldHasWidth := 0, false
+	if oldExists {
+		oldWidth, oldHasWidth = coverImageWidth(oldPath)
+	}
+	fetched, err := fetchCoverFromProviders(ctx, coverDir, providers, code)
+	if err != nil {
 		return err
 	}
-	return nil
+	if oldExists && oldHasWidth && fetched.hasWidth && fetched.width < oldWidth {
+		fetched.discard()
+		return nil
+	}
+	return fetched.commit()
 }
 
-func downloadCoverFromProviders(ctx context.Context, coverDir string, providers []scrape.Provider, code string) error {
+// refreshLowQualityCovers re-downloads cached covers that are too small for the
+// detail view. It runs once after startup and is rate limited.
+func (m *queue) refreshLowQualityCovers(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	entries, err := os.ReadDir(m.coverDir)
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if !slices.Contains(knownExts, ext) {
+			continue
+		}
+		width, ok := coverImageWidth(filepath.Join(m.coverDir, entry.Name()))
+		if ok && width >= minRefreshCoverWidth {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		m.enqueueForce(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+	}
+}
+
+func fetchCoverFromProviders(ctx context.Context, coverDir string, providers []scrape.Provider, code string) (*fetchedCover, error) {
 	var lastErr error
+	var best *fetchedCover
 	for _, provider := range providers {
 		if err := ctx.Err(); err != nil {
-			return err
+			best.discard()
+			return nil, err
 		}
 		// Each provider gets its own budget for both metadata and image download.
 		providerCtx, cancel := context.WithTimeout(ctx, coverProviderTimeout)
@@ -182,7 +288,7 @@ func downloadCoverFromProviders(ctx context.Context, coverDir string, providers 
 			cancel()
 			continue
 		}
-		err = downloadCover(providerCtx, coverDir, code, coverURL)
+		fetched, err := fetchCover(providerCtx, coverDir, code, NormalizeCoverURL(coverURL), true)
 		cancel()
 		if err != nil {
 			if errors.Is(err, errCoverNotFound) || errors.Is(err, errInvalidCover) {
@@ -193,38 +299,107 @@ func downloadCoverFromProviders(ctx context.Context, coverDir string, providers 
 			logging.Error("download cover failed: provider=%s code=%s err=%v", provider.String(), code, err)
 			continue
 		}
-		return nil
+		if !fetched.hasWidth || fetched.width >= minPreferredCoverWidth {
+			best.discard()
+			return fetched, nil
+		}
+		if best == nil || fetched.width > best.width {
+			best.discard()
+			best = fetched
+		} else {
+			fetched.discard()
+		}
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		best.discard()
+		return nil, err
+	}
+	if best != nil {
+		return best, nil
 	}
 	if lastErr != nil {
-		return fmt.Errorf("download cover from providers: %w", lastErr)
+		return nil, fmt.Errorf("download cover from providers: %w", lastErr)
 	}
-	return errCoverNotFound
+	return nil, errCoverNotFound
 }
 
-func downloadCover(ctx context.Context, coverDir, code, coverURL string) error {
+func downloadCoverFromProviders(ctx context.Context, coverDir string, providers []scrape.Provider, code string) error {
+	fetched, err := fetchCoverFromProviders(ctx, coverDir, providers, code)
+	if err != nil {
+		return err
+	}
+	return fetched.commit()
+}
+
+// fetchedCover is a downloaded cover that has not been moved into place yet.
+type fetchedCover struct {
+	dir      string
+	code     string
+	ext      string
+	tmp      string
+	width    int
+	hasWidth bool
+	done     bool
+}
+
+func (f *fetchedCover) tmpPath() string {
+	return f.tmp
+}
+
+func (f *fetchedCover) discard() {
+	if f == nil || f.done {
+		return
+	}
+	_ = os.Remove(f.tmpPath())
+	f.done = true
+}
+
+func (f *fetchedCover) commit() error {
+	if f == nil {
+		return errors.New("nil cover")
+	}
+	if f.done {
+		return errors.New("cover already finalized")
+	}
+	target := filepath.Join(f.dir, f.code+f.ext)
+	removeCoverFiles(f.dir, f.code)
+	if err := os.Rename(f.tmpPath(), target); err != nil {
+		_ = os.Remove(f.tmpPath())
+		return fmt.Errorf("finalize cover: %w", err)
+	}
+	f.done = true
+	return nil
+}
+
+func downloadCover(ctx context.Context, coverDir, code, coverURL string, enforceMinWidth bool) error {
+	fetched, err := fetchCover(ctx, coverDir, code, coverURL, enforceMinWidth)
+	if err != nil {
+		return err
+	}
+	return fetched.commit()
+}
+
+func fetchCover(ctx context.Context, coverDir, code, coverURL string, enforceMinWidth bool) (*fetchedCover, error) {
 	code = normalizeCode(code)
 	if code == "" {
-		return errors.New("empty code")
+		return nil, errors.New("empty code")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, coverURL, nil)
 	if err != nil {
-		return fmt.Errorf("build cover request: %w", err)
+		return nil, fmt.Errorf("build cover request: %w", err)
 	}
 	setCoverDownloadHeaders(req)
 	resp, err := util.DefaultCachedHTTPClient().Do(req)
 	if err != nil {
-		return fmt.Errorf("download cover: %w", err)
+		return nil, fmt.Errorf("download cover: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		if resp.StatusCode == http.StatusNotFound {
-			return errCoverNotFound
+			return nil, errCoverNotFound
 		}
-		return fmt.Errorf("download cover: status %s", resp.Status)
+		return nil, fmt.Errorf("download cover: status %s", resp.Status)
 	}
 
 	ext := strings.ToLower(path.Ext(resp.Request.URL.Path))
@@ -235,49 +410,52 @@ func downloadCover(ctx context.Context, coverDir, code, coverURL string) error {
 		ext = ".jpg"
 	}
 
-	target := filepath.Join(coverDir, code+ext)
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-		return fmt.Errorf("ensure cover dir: %w", err)
+	if err := os.MkdirAll(coverDir, 0o755); err != nil {
+		return nil, fmt.Errorf("ensure cover dir: %w", err)
 	}
-	tmp := target + ".tmp"
-	out, err := os.Create(tmp)
+	tmp, err := os.CreateTemp(coverDir, fmt.Sprintf(".%s%s.*.tmp", code, ext))
 	if err != nil {
-		return fmt.Errorf("create temp: %w", err)
+		return nil, fmt.Errorf("create temp: %w", err)
 	}
+	_ = tmp.Chmod(0o644)
+	fetched := &fetchedCover{dir: coverDir, code: code, ext: ext, tmp: tmp.Name()}
+	out := tmp
 	body, encoded := javdb.DecodeImageBody(resp.Body)
 	written, err := io.Copy(out, body)
 	if err != nil {
 		out.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write cover: %w", err)
+		fetched.discard()
+		return nil, fmt.Errorf("write cover: %w", err)
 	}
 	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("close cover: %w", err)
+		fetched.discard()
+		return nil, fmt.Errorf("close cover: %w", err)
 	}
 	if written < minValidCoverSizeBytes {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("%w: size %d below minimum %d", errInvalidCover, written, minValidCoverSizeBytes)
+		fetched.discard()
+		return nil, fmt.Errorf("%w: size %d below minimum %d", errInvalidCover, written, minValidCoverSizeBytes)
 	}
-	blacklisted, err := isBlacklistedCoverFile(tmp, written)
+	blacklisted, err := isBlacklistedCoverFile(fetched.tmpPath(), written)
 	if err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("check cover blacklist: %w", err)
+		fetched.discard()
+		return nil, fmt.Errorf("check cover blacklist: %w", err)
 	}
 	if blacklisted {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("%w: known placeholder image", errInvalidCover)
+		fetched.discard()
+		return nil, fmt.Errorf("%w: known placeholder image", errInvalidCover)
 	}
-	if encoded && !isDecodableCoverFile(tmp) {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("%w: file (%d bytes) is not a decodable image", errInvalidCover, written)
+	if encoded && !isDecodableCoverFile(fetched.tmpPath()) {
+		fetched.discard()
+		return nil, fmt.Errorf("%w: file (%d bytes) is not a decodable image", errInvalidCover, written)
 	}
-	removeCoverFiles(coverDir, code)
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("finalize cover: %w", err)
+	if width, ok := coverImageWidth(fetched.tmpPath()); ok {
+		fetched.width, fetched.hasWidth = width, true
+		if enforceMinWidth && width < minValidCoverWidth {
+			fetched.discard()
+			return nil, fmt.Errorf("%w: width %d below minimum %d (likely a thumbnail)", errInvalidCover, width, minValidCoverWidth)
+		}
 	}
-	return nil
+	return fetched, nil
 }
 
 func removeCoverFiles(coverDir, code string) {
@@ -319,7 +497,7 @@ func DownloadFromURL(ctx context.Context, coverDir, code, coverURL string) error
 		return errors.New("cover url must be http or https")
 	}
 
-	return downloadCover(ctx, coverDir, code, coverURL)
+	return downloadCover(ctx, coverDir, code, coverURL, false)
 }
 
 func normalizeCode(code string) string {
@@ -351,6 +529,21 @@ func isValidCoverFile(path string) bool {
 	}
 	blacklisted, err := isBlacklistedCoverFile(path, info.Size())
 	return err == nil && !blacklisted
+}
+
+// coverImageWidth reports the pixel width of a decodable image. Non-image
+// bytes (used by some tests and unusual providers) return ok=false.
+func coverImageWidth(path string) (int, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 {
+		return 0, false
+	}
+	return cfg.Width, true
 }
 
 func isDecodableCoverFile(path string) bool {

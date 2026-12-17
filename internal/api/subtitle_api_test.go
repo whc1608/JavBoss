@@ -428,3 +428,48 @@ func TestSubtitleEndpointLanguageChangeWithCachedFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveJavSubtitleByCode(t *testing.T) {
+	root := t.TempDir()
+	deps := newTestDependencies()
+	database, err := dbpkg.Open(filepath.Join(root, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sql, _ := database.DB(); sql.Close() })
+	deps.database = database
+	deps.config = &common.Config{DatabasePath: filepath.Join(root, "test.db")}
+	deps.bindDatabase(t)
+	provider := &apiSubtitleProvider{}
+	previous := subtitleService
+	subtitleService = subtitle.NewService(provider)
+	t.Cleanup(func() { subtitleService = previous })
+
+	router := gin.New()
+	router.POST("/jav/subtitles/resolve", resolveJavSubtitle)
+	call := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/jav/subtitles/resolve", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, r)
+		return w
+	}
+
+	w := call(`{"code":"abc-123","format":"vtt","manual":true}`)
+	if w.Code != 200 {
+		t.Fatalf("status = %d body=%s", w.Code, w.Body.String())
+	}
+	if got := w.Header().Get("X-Subtitle-Status"); got != "ready" {
+		t.Fatalf("status header = %q", got)
+	}
+	if !strings.Contains(w.Body.String(), "Test") {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+	if len(provider.codes) == 0 || !strings.EqualFold(provider.codes[0], "abc-123") {
+		t.Fatalf("provider codes = %v", provider.codes)
+	}
+
+	if w := call(`{"code":""}`); w.Code != 400 {
+		t.Fatalf("empty code status = %d", w.Code)
+	}
+}

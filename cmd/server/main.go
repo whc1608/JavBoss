@@ -550,7 +550,7 @@ func startReleaseKeyboardControls(ctx context.Context, cancel context.CancelFunc
 			}
 			switch b {
 			case '1':
-				if err := util.OpenFile(url); err != nil {
+				if err := util.OpenURL(url); err != nil {
 					logger.Printf("open browser from keyboard control failed: %v", err)
 				}
 			case '2', 3:

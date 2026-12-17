@@ -35,6 +35,13 @@ The frontend lives in `web/`; paths below are relative to that directory.
 - CLI build: `cd scripts/cli && npm install && npm run build` (outputs `scripts/cli/build/javboss-cli.cjs`).
 - Release: `scripts/cli.sh release linux-x86_64 v0.1.0` builds backend + `web/dist` and archives to `release/`.
 
+## PowerShell on Windows
+
+- Always run PowerShell scripts and commands with PowerShell 7 (`pwsh`), never Windows PowerShell 5.1 (`powershell.exe`, the `C:\WINDOWS\System32\WindowsPowerShell\v1.0\` copy).
+- Standard invocation: `pwsh -NoProfile -ExecutionPolicy Bypass -File <script>`.
+- Reason: 5.1 reads UTF-8 without BOM as GBK, so Chinese literals in scripts fail with `The string is missing the terminator`, and PS7-only syntax (`&&`, `??`, ternary, `-Parallel`) is unsupported.
+- If a command is found already running under `powershell.exe`, restart it with `pwsh` instead of adding encoding workarounds.
+
 ## Coding Style & Naming Conventions
 - Go: run `gofmt -w` and keep imports/go mod tidy; use context as first arg, return wrapped errors with lower-case messages, and log via `internal/common/logging`. Keep package names lowercase and files scoped to their package.
 - Frontend: functional React components in PascalCase (`VideoGrid.jsx`), hooks/helpers camelCase. Keep styles in Tailwind/`index.css`; prefer colocated component styles. Format with `npm run format` / `npm run format:check`; lint with `npm run lint`.

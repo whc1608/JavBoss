@@ -61,5 +61,6 @@ func getJavOnlineStream(c *gin.Context) {
 		"stream_url":  source.StreamURL,
 		"stream_type": source.StreamType,
 		"kind":        source.Kind,
+		"qualities":   source.Qualities,
 	})
 }

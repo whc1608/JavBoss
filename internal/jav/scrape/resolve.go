@@ -67,6 +67,9 @@ func providersForCode(code string) []Provider {
 	case strings.HasPrefix(code, "AP-"):
 		return []Provider{ProviderAvmoo}
 	default:
-		return []Provider{ProviderJavBus}
+		// JavBus is the preferred source but is frequently unreachable from
+		// mainland networks, so fall through to the JavLibrary mirror (Avmoo)
+		// and JavDatabase instead of returning an empty record.
+		return []Provider{ProviderJavBus, ProviderAvmoo, ProviderJavDatabase}
 	}
 }

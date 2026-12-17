@@ -145,6 +145,72 @@ func TestListSimilarJavsScoresAndOrdersByRating(t *testing.T) {
 	}
 }
 
+func TestListSimilarJavsReasonsExplainSharedMetadata(t *testing.T) {
+	deps := newTestDependencies()
+	gdb := openTestDB(deps, t)
+	ctx := context.Background()
+
+	idol := models.JavIdol{Name: "Shared Idol"}
+	series := models.JavSeries{Name: "Shared Series"}
+	studio := models.JavStudio{Name: "Shared Studio"}
+	sharedTag := models.JavTag{Name: "Shared Tag", IsUser: true}
+	otherTag := models.JavTag{Name: "Other Tag", IsUser: true}
+	for _, value := range []any{&idol, &series, &studio, &sharedTag, &otherTag} {
+		if err := gdb.Create(value).Error; err != nil {
+			t.Fatalf("create metadata: %v", err)
+		}
+	}
+
+	source := models.Jav{
+		Code: "RSN-000", Title: "Source",
+		SeriesID: &series.ID, StudioID: &studio.ID,
+	}
+	if err := gdb.Create(&source).Error; err != nil {
+		t.Fatalf("create source: %v", err)
+	}
+	link := func(javID, idolID, tagID int64) {
+		if err := gdb.Create(&models.JavIdolMap{JavID: javID, JavIdolID: idolID}).Error; err != nil {
+			t.Fatalf("link idol: %v", err)
+		}
+		if err := gdb.Create(&models.JavTagMap{JavID: javID, JavTagID: tagID}).Error; err != nil {
+			t.Fatalf("link tag: %v", err)
+		}
+	}
+	link(source.ID, idol.ID, sharedTag.ID)
+
+	matched := models.Jav{Code: "RSN-001", Title: "Matched", SeriesID: &series.ID, StudioID: &studio.ID}
+	if err := gdb.Create(&matched).Error; err != nil {
+		t.Fatalf("create matched: %v", err)
+	}
+	link(matched.ID, idol.ID, sharedTag.ID)
+	if err := gdb.Create(&models.JavTagMap{JavID: matched.ID, JavTagID: otherTag.ID}).Error; err != nil {
+		t.Fatalf("link extra tag: %v", err)
+	}
+
+	items, err := deps.store.ListSimilarJavs(ctx, source.ID, 5, true)
+	if err != nil {
+		t.Fatalf("list similar javs: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("similar items = %#v, want one", items)
+	}
+	byKind := map[string]string{}
+	for _, reason := range items[0].Reasons {
+		byKind[reason.Kind] = reason.Name
+	}
+	for kind, want := range map[string]string{
+		"idol": "Shared Idol", "series": "Shared Series",
+		"studio": "Shared Studio", "tag": "Shared Tag",
+	} {
+		if byKind[kind] != want {
+			t.Fatalf("reason %s = %q, want %q (reasons=%#v)", kind, byKind[kind], want, items[0].Reasons)
+		}
+	}
+	if len(items[0].Reasons) > 4 {
+		t.Fatalf("reasons should be capped at 4, got %#v", items[0].Reasons)
+	}
+}
+
 func TestListSimilarJavsReturnsEmptyWithoutRelations(t *testing.T) {
 	deps := newTestDependencies()
 	gdb := openTestDB(deps, t)

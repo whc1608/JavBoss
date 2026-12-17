@@ -162,11 +162,7 @@ func resolveVideoSubtitle(ctx context.Context, video *models.Video, request mpv.
 	if err != nil {
 		return nil, "", err
 	}
-	allowDownload := !request.CacheOnly && (request.Manual || cfg["subtitle_auto_download"] == "true")
-	languages := []string{"zh-CN", "zh-TW"}
-	if cfg["subtitle_language"] == "zh-TW" {
-		languages = []string{"zh-TW", "zh-CN"}
-	}
+	languages := subtitleLanguages(cfg)
 	fullPath, _, err := resolveVideoPath(video.Path, video.DirectoryRef.Path)
 	if err != nil {
 		return nil, "", err
@@ -187,6 +183,18 @@ func resolveVideoSubtitle(ctx context.Context, video *models.Video, request mpv.
 	if subtitle.IsSplit(code, video.Filename) {
 		return nil, "ambiguous", nil
 	}
+	return resolveSubtitleForCode(ctx, code, request)
+}
+
+// resolveSubtitleForCode resolves a subtitle from the shared per-code cache or
+// SubtitleCat. Online playback has no video record, so the code is the only key.
+func resolveSubtitleForCode(ctx context.Context, code string, request mpv.SubtitleRequest) (*subtitle.Result, string, error) {
+	cfg, err := dbpkg.Default().ListConfig(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	allowDownload := !request.CacheOnly && (request.Manual || cfg["subtitle_auto_download"] == "true")
+	languages := subtitleLanguages(cfg)
 	appConfig := common.CurrentConfig()
 	if appConfig == nil {
 		return nil, "", fmt.Errorf("subtitle cache configuration unavailable")
@@ -218,6 +226,77 @@ func resolveVideoSubtitle(ctx context.Context, video *models.Video, request mpv.
 		return nil, "not_found", nil
 	}
 	return result, "ready", err
+}
+
+func subtitleLanguages(cfg map[string]string) []string {
+	if cfg["subtitle_language"] == "zh-TW" {
+		return []string{"zh-TW", "zh-CN"}
+	}
+	return []string{"zh-CN", "zh-TW"}
+}
+
+// POST /jav/subtitles/resolve accepts {code, format, manual, cache_only} for
+// online playback, which has no video record or local sidecar.
+func resolveJavSubtitle(c *gin.Context) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4096)
+	var req struct {
+		Code      string `json:"code"`
+		Format    string `json:"format"`
+		Manual    bool   `json:"manual"`
+		CacheOnly bool   `json:"cache_only"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || (req.Format != "" && req.Format != "srt" && req.Format != "vtt") {
+		respondLocalizedError(c, http.StatusBadRequest, "字幕请求无效", "Invalid subtitle request")
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Code))
+	if code == "" {
+		respondLocalizedError(c, http.StatusBadRequest, "缺少番号", "Code is required")
+		return
+	}
+	c.Header("X-Subtitle-Offset-Ms", "0")
+	c.Header("Cache-Control", "no-store")
+	if err := http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(55 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		logging.Error("set subtitle response deadline: %v", err)
+	}
+	result, status, err := resolveSubtitleForCode(c.Request.Context(), code, mpv.SubtitleRequest{Manual: req.Manual, CacheOnly: req.CacheOnly})
+	if c.Request.Context().Err() != nil {
+		return
+	}
+	if err != nil {
+		logging.Error("resolve subtitle for code %s: %v", code, err)
+		respondLocalizedError(c, http.StatusBadGateway, "获取字幕失败，可稍后重试", "Could not fetch subtitles; try again later")
+		return
+	}
+	c.Header("X-Subtitle-Status", status)
+	if result == nil {
+		c.Status(http.StatusNoContent)
+		return
+	}
+	data, err := os.ReadFile(result.Path)
+	if err == nil && req.Format == "vtt" {
+		data, err = subtitle.WebVTTWithOffset(data, 0)
+	}
+	if err != nil {
+		respondLocalizedError(c, http.StatusInternalServerError, "读取字幕失败", "Could not read subtitles")
+		return
+	}
+	c.Header("X-Subtitle-Key", url.PathEscape(result.SelectionKey()))
+	c.Header("X-Subtitle-Language", result.Language)
+	c.Header("X-Subtitle-Downloaded", strconv.FormatBool(result.Downloaded))
+	c.Header("X-Subtitle-Source", result.Source)
+	c.Header("X-Content-Type-Options", "nosniff")
+	contentType := "application/x-subrip; charset=utf-8"
+	if req.Format == "vtt" {
+		contentType = "text/vtt; charset=utf-8"
+	}
+	filename := filepath.Base(result.Path)
+	c.Header("X-Subtitle-Filename", url.PathEscape(filename))
+	if req.Format == "vtt" {
+		filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + ".vtt"
+	}
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+	c.Data(http.StatusOK, contentType, data)
 }
 
 func localSubtitle(videoPath string, languages []string) (*subtitle.Result, bool) {

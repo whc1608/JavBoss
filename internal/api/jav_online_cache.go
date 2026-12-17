@@ -212,6 +212,8 @@ func mapOnlineRelatedRows(ctx context.Context, rows []javOnlineRelatedItem) []ja
 		if local, ok := byCode[strings.ToUpper(code)]; ok {
 			row.ID = local.ID
 			row.FavoriteRating = local.FavoriteRating
+			row.Rating = local.Rating
+			row.JLRating = local.JLRating
 			row.Local = local.HasLocal
 			row.External = false
 			if zhTitle := strings.TrimSpace(local.ZhTitle); zhTitle != "" {
@@ -361,6 +363,22 @@ func respondOnlineRelated(c *gin.Context, sourceID int64, sourceCode string, ent
 	}
 	if len(items) == 0 {
 		return false
+	}
+	// Add local shared-signal reasons so the client can explain why a cached
+	// online recommendation matches the source work. External rows have no
+	// library id and are left without reasons.
+	localIDs := make([]int64, 0, len(items))
+	for _, item := range items {
+		if item.ID > 0 {
+			localIDs = append(localIDs, item.ID)
+		}
+	}
+	if reasons, err := dbpkg.Default().ListSimilarReasons(c.Request.Context(), sourceID, localIDs); err == nil {
+		for index := range items {
+			if itemReasons, ok := reasons[items[index].ID]; ok {
+				items[index].Reasons = itemReasons
+			}
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"items":      items,

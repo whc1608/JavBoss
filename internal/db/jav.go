@@ -163,15 +163,42 @@ func (store *Store) GetJav(ctx context.Context, javID int64, directoryIDs []int6
 	return &items[0], nil
 }
 
+// JavSimilarReason explains one shared signal behind a recommendation row.
+// Kind is one of idol, series, studio or tag; Weight mirrors the scoring query
+// so the UI can show why an item was picked without changing its rank.
+type JavSimilarReason struct {
+	Kind   string  `json:"kind"`
+	Name   string  `json:"name"`
+	Weight float64 `json:"weight"`
+}
+
 // JavSimilarItem describes a recommendation row for a JAV detail card.
 type JavSimilarItem struct {
-	ID             int64   `json:"id"`
-	Code           string  `json:"code"`
-	Title          string  `json:"title"`
-	ZhTitle        string  `json:"zh_title"`
-	Rating         float64 `json:"rating"`
-	FavoriteRating float64 `json:"favorite_rating"`
-	SeriesID       *int64  `json:"-"`
+	ID             int64              `json:"id"`
+	Code           string             `json:"code"`
+	Title          string             `json:"title"`
+	ZhTitle        string             `json:"zh_title"`
+	Rating         float64            `json:"rating"`
+	JLRating       float64            `json:"jl_rating"`
+	FavoriteRating float64            `json:"favorite_rating"`
+	SeriesID       *int64             `json:"-"`
+	Reasons        []JavSimilarReason `json:"reasons,omitempty" gorm:"-"`
+}
+
+// similarNameRow carries one shared metadata name for a set of candidates.
+type similarNameRow struct {
+	JavID int64  `gorm:"column:jav_id"`
+	RefID int64  `gorm:"column:ref_id"`
+	Name  string `gorm:"column:name"`
+}
+
+// similarOriginRow carries the candidate's series/studio identity and names.
+type similarOriginRow struct {
+	ID         int64  `gorm:"column:id"`
+	SeriesID   *int64 `gorm:"column:series_id"`
+	StudioID   *int64 `gorm:"column:studio_id"`
+	SeriesName string `gorm:"column:series_name"`
+	StudioName string `gorm:"column:studio_name"`
 }
 
 // JavCodeInfo summarizes a JAV row for external recommendations.
@@ -180,6 +207,8 @@ type JavCodeInfo struct {
 	Code           string  `json:"code"`
 	Title          string  `json:"title"`
 	ZhTitle        string  `json:"zh_title"`
+	Rating         float64 `json:"rating"`
+	JLRating       float64 `json:"jl_rating"`
 	FavoriteRating float64 `json:"favorite_rating"`
 	HasLocal       bool    `json:"has_local"`
 }
@@ -192,7 +221,7 @@ func (store *Store) ListJavsByCodes(ctx context.Context, codes []string) ([]JavC
 	}
 	var rows []JavCodeInfo
 	err := store.conn.WithContext(ctx).Raw(`
-SELECT jav.id, jav.code, jav.title, jav.zh_title, jav.favorite_rating,
+SELECT jav.id, jav.code, jav.title, jav.zh_title, jav.rating, jav.jl_rating, jav.favorite_rating,
   EXISTS(SELECT 1 FROM video_location vl WHERE vl.jav_id = jav.id) AS has_local
 FROM jav
 WHERE jav.code IN ?`, codes).Scan(&rows).Error
@@ -279,9 +308,9 @@ func (store *Store) ListSimilarJavs(ctx context.Context, javID int64, limit int,
 	if candidateLimit < 30 {
 		candidateLimit = 30
 	}
-	query := `SELECT similar.id, similar.code, similar.title, similar.zh_title, similar.rating, similar.favorite_rating, similar.series_id
+	query := `SELECT similar.id, similar.code, similar.title, similar.zh_title, similar.rating, similar.jl_rating, similar.favorite_rating, similar.series_id
 FROM (
-  SELECT j.id, j.code, j.title, j.zh_title, j.rating, j.favorite_rating, j.series_id, (` + strings.Join(scoreParts, " + ") + `) AS score
+  SELECT j.id, j.code, j.title, j.zh_title, j.rating, j.jl_rating, j.favorite_rating, j.series_id, (` + strings.Join(scoreParts, " + ") + `) AS score
   FROM jav j
   ` + innerWhere + `
 ) AS similar
@@ -294,7 +323,155 @@ LIMIT ?`
 	if err := store.conn.WithContext(ctx).Raw(query, args...).Scan(&candidates).Error; err != nil {
 		return nil, fmt.Errorf("list similar javs: %w", err)
 	}
-	return store.diversifySimilarJavs(ctx, javID, candidates, limit), nil
+	items := store.diversifySimilarJavs(ctx, javID, candidates, limit)
+	store.attachSimilarReasons(ctx, items, idolIDs, tagIDs, source.SeriesID, source.StudioID)
+	return items, nil
+}
+
+// ListSimilarReasons returns shared-signal explanations for the given JAV ids
+// relative to a source work. It is used by endpoints that map recommendations
+// from a cache where the local relation lookup happens later.
+func (store *Store) ListSimilarReasons(ctx context.Context, sourceID int64, itemIDs []int64) (map[int64][]JavSimilarReason, error) {
+	result := make(map[int64][]JavSimilarReason)
+	if sourceID <= 0 || len(itemIDs) == 0 {
+		return result, nil
+	}
+	var source models.Jav
+	if err := store.conn.WithContext(ctx).
+		Select("id", "series_id", "studio_id").
+		Where("id = ?", sourceID).
+		First(&source).Error; err != nil {
+		return result, fmt.Errorf("load reasons source: %w", err)
+	}
+	var idolIDs []int64
+	if err := store.conn.WithContext(ctx).
+		Table("jav_idol_map").Where("jav_id = ?", sourceID).
+		Pluck("jav_idol_id", &idolIDs).Error; err != nil {
+		return result, fmt.Errorf("load reasons idols: %w", err)
+	}
+	var tagIDs []int64
+	if err := store.conn.WithContext(ctx).
+		Table("jav_tag_map").Where("jav_id = ?", sourceID).
+		Distinct().Pluck("jav_tag_id", &tagIDs).Error; err != nil {
+		return result, fmt.Errorf("load reasons tags: %w", err)
+	}
+	return store.similarReasonsForTargets(ctx, itemIDs, idolIDs, tagIDs, source.SeriesID, source.StudioID), nil
+}
+
+// attachSimilarReasons annotates the final picks with the shared signals that
+// produced their score. It runs after diversification so only visible rows pay
+// for the extra lookups, and it never changes ranking or filtering.
+func (store *Store) attachSimilarReasons(
+	ctx context.Context,
+	items []JavSimilarItem,
+	idolIDs, tagIDs []int64,
+	sourceSeriesID, sourceStudioID *int64,
+) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	reasonsByID := store.similarReasonsForTargets(ctx, ids, idolIDs, tagIDs, sourceSeriesID, sourceStudioID)
+	for index := range items {
+		if reasons, ok := reasonsByID[items[index].ID]; ok {
+			items[index].Reasons = reasons
+		}
+	}
+}
+
+// similarReasonsForTargets builds the shared-signal explanations for a set of
+// target rows in one batch. Lookups are best-effort: a failure leaves that
+// signal out instead of breaking the recommendation response.
+func (store *Store) similarReasonsForTargets(
+	ctx context.Context,
+	ids []int64,
+	idolIDs, tagIDs []int64,
+	sourceSeriesID, sourceStudioID *int64,
+) map[int64][]JavSimilarReason {
+	if len(ids) == 0 {
+		return map[int64][]JavSimilarReason{}
+	}
+
+	sharedIdols := make(map[int64][]JavSimilarReason)
+	if len(idolIDs) > 0 {
+		var rows []similarNameRow
+		err := store.conn.WithContext(ctx).
+			Table("jav_idol_map AS jim").
+			Select("jim.jav_id AS jav_id, jim.jav_idol_id AS ref_id, ji.name AS name").
+			Joins("JOIN jav_idol AS ji ON ji.id = jim.jav_idol_id").
+			Where("jim.jav_id IN ? AND jim.jav_idol_id IN ?", ids, idolIDs).
+			Scan(&rows).Error
+		if err == nil {
+			for _, row := range rows {
+				sharedIdols[row.JavID] = append(sharedIdols[row.JavID], JavSimilarReason{
+					Kind: "idol", Name: row.Name, Weight: 3,
+				})
+			}
+		}
+	}
+	sharedTags := make(map[int64][]JavSimilarReason)
+	if len(tagIDs) > 0 {
+		var rows []similarNameRow
+		err := store.conn.WithContext(ctx).
+			Table("jav_tag_map AS jtm").
+			Select("DISTINCT jtm.jav_id AS jav_id, jtm.jav_tag_id AS ref_id, jt.name AS name").
+			Joins("JOIN jav_tag AS jt ON jt.id = jtm.jav_tag_id").
+			Where("jtm.jav_id IN ? AND jtm.jav_tag_id IN ?", ids, tagIDs).
+			Scan(&rows).Error
+		if err == nil {
+			for _, row := range rows {
+				sharedTags[row.JavID] = append(sharedTags[row.JavID], JavSimilarReason{
+					Kind: "tag", Name: row.Name, Weight: 1,
+				})
+			}
+		}
+	}
+	origins := make(map[int64]similarOriginRow)
+	var originRows []similarOriginRow
+	err := store.conn.WithContext(ctx).
+		Table("jav AS j").
+		Select(`j.id AS id, j.series_id AS series_id, j.studio_id AS studio_id,
+			COALESCE(se.name, '') AS series_name, COALESCE(st.name, '') AS studio_name`).
+		Joins("LEFT JOIN jav_series AS se ON se.id = j.series_id").
+		Joins("LEFT JOIN jav_studio AS st ON st.id = j.studio_id").
+		Where("j.id IN ?", ids).
+		Scan(&originRows).Error
+	if err == nil {
+		for _, row := range originRows {
+			origins[row.ID] = row
+		}
+	}
+
+	result := make(map[int64][]JavSimilarReason, len(ids))
+	for _, id := range ids {
+		reasons := append([]JavSimilarReason{}, sharedIdols[id]...)
+		reasons = append(reasons, sharedTags[id]...)
+		if origin, ok := origins[id]; ok {
+			if sourceSeriesID != nil && origin.SeriesID != nil && *origin.SeriesID == *sourceSeriesID {
+				reasons = append(reasons, JavSimilarReason{Kind: "series", Name: origin.SeriesName, Weight: 2})
+			}
+			if sourceStudioID != nil && origin.StudioID != nil && *origin.StudioID == *sourceStudioID {
+				reasons = append(reasons, JavSimilarReason{Kind: "studio", Name: origin.StudioName, Weight: 1})
+			}
+		}
+		if len(reasons) == 0 {
+			continue
+		}
+		sort.SliceStable(reasons, func(i, j int) bool {
+			if reasons[i].Weight != reasons[j].Weight {
+				return reasons[i].Weight > reasons[j].Weight
+			}
+			return reasons[i].Name < reasons[j].Name
+		})
+		if len(reasons) > 4 {
+			reasons = reasons[:4]
+		}
+		result[id] = reasons
+	}
+	return result
 }
 
 // diversifySimilarJavs caps how many picks may share a series or an idol so a
@@ -3717,6 +3894,55 @@ func (store *Store) UpdateJavRating(ctx context.Context, javID int64, rating flo
 		return fmt.Errorf("update jav rating: %w", err)
 	}
 	return nil
+}
+
+// UpdateJavJLRating stores a JavLibrary score (0–10) and when it was captured.
+// A zero score records a successful visit to an unrated title so the sweep can
+// skip it until the refresh window expires.
+func (store *Store) UpdateJavJLRating(ctx context.Context, javID int64, rating float64, capturedAt time.Time) error {
+	if javID <= 0 {
+		return errors.New("jav id must be positive")
+	}
+	if math.IsNaN(rating) || math.IsInf(rating, 0) || rating < 0 || rating > 10 {
+		return errors.New("javlibrary rating must be between 0 and 10")
+	}
+	if capturedAt.IsZero() {
+		capturedAt = time.Now()
+	}
+	if err := store.conn.WithContext(ctx).
+		Model(&models.Jav{}).
+		Where("id = ?", javID).
+		Updates(map[string]any{
+			"jl_rating":    rating,
+			"jl_rating_at": capturedAt.Unix(),
+		}).Error; err != nil {
+		return fmt.Errorf("update jav jl rating: %w", err)
+	}
+	return nil
+}
+
+// ListJavsForJLRating returns codes whose JavLibrary score still needs a lookup,
+// ordered so the freshest gaps are filled first. A zero olderThan selects only
+// rows never captured; a non-zero value also selects rows captured before that
+// instant, which is what the weekly refresh uses. A limit of zero or less
+// returns every matching row.
+func (store *Store) ListJavsForJLRating(ctx context.Context, limit int, olderThan time.Time) ([]models.Jav, error) {
+	var items []models.Jav
+	query := store.conn.WithContext(ctx).
+		Select("id", "code").
+		Where("TRIM(COALESCE(code, '')) <> ''")
+	if olderThan.IsZero() {
+		query = query.Where("jl_rating_at = 0")
+	} else {
+		query = query.Where("jl_rating_at < ?", olderThan.Unix())
+	}
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
+	if err := query.Order("jl_rating_at, id").Find(&items).Error; err != nil {
+		return nil, fmt.Errorf("list javs for jl rating: %w", err)
+	}
+	return items, nil
 }
 
 func normalizeJavTagProvider(provider metadata.Provider) metadata.Provider {

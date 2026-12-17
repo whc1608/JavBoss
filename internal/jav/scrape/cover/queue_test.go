@@ -75,7 +75,7 @@ func TestDownloadCoverRejectsSmallFile(t *testing.T) {
 	defer server.Close()
 
 	manager := &queue{coverDir: t.TempDir()}
-	err := downloadCover(context.Background(), manager.coverDir, "ABC-001", server.URL+"/small.jpg")
+	err := downloadCover(context.Background(), manager.coverDir, "ABC-001", server.URL+"/small.jpg", false)
 	if !errors.Is(err, errInvalidCover) {
 		t.Fatalf("downloadCover error = %v, want errInvalidCover", err)
 	}
@@ -122,7 +122,7 @@ func TestDownloadCoverImageSizeLimit(t *testing.T) {
 						}))
 						defer server.Close()
 						manager := &queue{coverDir: t.TempDir()}
-						err = downloadCover(context.Background(), manager.coverDir, code, server.URL+"/cover."+format)
+						err = downloadCover(context.Background(), manager.coverDir, code, server.URL+"/cover."+format, false)
 						if size < 5*1024 {
 							if !errors.Is(err, errInvalidCover) {
 								t.Fatalf("downloadCover error = %v, want errInvalidCover", err)
@@ -401,4 +401,166 @@ func TestCoverProviderStopsWhenParentCanceled(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("provider calls = %d, want 1", calls)
 	}
+}
+
+func TestDownloadCoverFromProvidersPrefersWideCover(t *testing.T) {
+	wide := encodeTestCover(t, 1200, 800)
+	narrow := encodeTestCover(t, 600, 400)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		if r.URL.Path == "/wide.jpg" {
+			_, _ = w.Write(wide)
+			return
+		}
+		_, _ = w.Write(narrow)
+	}))
+	defer server.Close()
+
+	originalLookup := lookupJavByCode
+	t.Cleanup(func() { lookupJavByCode = originalLookup })
+	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+		switch provider {
+		case scrape.ProviderJavBus:
+			return &scrape.JavInfo{CoverURL: server.URL + "/narrow.jpg"}, nil
+		case scrape.ProviderJavDatabase:
+			return &scrape.JavInfo{CoverURL: server.URL + "/wide.jpg"}, nil
+		default:
+			return nil, scrape.ErrNotFound
+		}
+	}
+
+	coverDir := t.TempDir()
+	providers := []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDatabase}
+	if err := downloadCoverFromProviders(context.Background(), coverDir, providers, "ABC-001"); err != nil {
+		t.Fatal(err)
+	}
+	path, ok := FindPath(coverDir, "ABC-001")
+	if !ok {
+		t.Fatal("cover not found")
+	}
+	width, ok := coverImageWidth(path)
+	if !ok || width != 1200 {
+		t.Fatalf("cover width = %d (ok=%t), want 1200", width, ok)
+	}
+}
+
+func TestRefreshCoverReplacesNarrowFile(t *testing.T) {
+	narrow := encodeTestCover(t, 400, 300)
+	wide := encodeTestCover(t, 1200, 800)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(wide)
+	}))
+	defer server.Close()
+
+	coverDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(coverDir, "abc-001.jpg"), narrow, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	originalLookup := lookupJavByCode
+	t.Cleanup(func() { lookupJavByCode = originalLookup })
+	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+		return &scrape.JavInfo{CoverURL: server.URL + "/wide.jpg"}, nil
+	}
+
+	providers := []scrape.Provider{scrape.ProviderJavBus}
+	if err := handleTaskWithOptions(context.Background(), coverDir, providers, "ABC-001", true); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := FindPath(coverDir, "ABC-001")
+	if width, ok := coverImageWidth(path); !ok || width != 1200 {
+		t.Fatalf("refreshed width = %d (ok=%t), want 1200", width, ok)
+	}
+}
+
+func TestRefreshCoverKeepsWiderExistingFile(t *testing.T) {
+	wide := encodeTestCover(t, 1200, 800)
+	narrow := encodeTestCover(t, 500, 400)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write(narrow)
+	}))
+	defer server.Close()
+
+	coverDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(coverDir, "abc-001.jpg"), wide, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	originalLookup := lookupJavByCode
+	t.Cleanup(func() { lookupJavByCode = originalLookup })
+	lookupJavByCode = func(_ context.Context, code string, provider scrape.Provider) (*scrape.JavInfo, error) {
+		return &scrape.JavInfo{CoverURL: server.URL + "/narrow.jpg"}, nil
+	}
+
+	providers := []scrape.Provider{scrape.ProviderJavBus}
+	if err := handleTaskWithOptions(context.Background(), coverDir, providers, "ABC-001", true); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := FindPath(coverDir, "ABC-001")
+	if width, ok := coverImageWidth(path); !ok || width != 1200 {
+		t.Fatalf("existing width = %d (ok=%t), want 1200", width, ok)
+	}
+}
+
+func TestEnqueueForceIsIndependentFromRegularEnqueue(t *testing.T) {
+	manager := &queue{
+		tasks:      make(chan string, 2),
+		forceTasks: make(chan string, 2),
+		scheduled:  make(map[string]struct{}),
+	}
+	manager.Enqueue("ABC-001")
+	manager.enqueueForce("ABC-001")
+	if len(manager.tasks) != 1 || len(manager.forceTasks) != 1 {
+		t.Fatalf("tasks=%d forceTasks=%d, want 1/1", len(manager.tasks), len(manager.forceTasks))
+	}
+	manager.enqueueForce("ABC-001")
+	if len(manager.forceTasks) != 1 {
+		t.Fatalf("duplicate force task queued: %d", len(manager.forceTasks))
+	}
+}
+
+func TestRefreshLowQualityCoversEnqueuesNarrowFiles(t *testing.T) {
+	coverDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(coverDir, "narrow.jpg"), encodeTestCover(t, 400, 300), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(coverDir, "wide.jpg"), encodeTestCover(t, 900, 600), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	manager := &queue{
+		coverDir:   coverDir,
+		forceTasks: make(chan string, 4),
+		scheduled:  make(map[string]struct{}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go manager.refreshLowQualityCovers(ctx)
+
+	select {
+	case code := <-manager.forceTasks:
+		if code != "narrow" {
+			t.Fatalf("refreshed code = %q, want narrow", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for the low-quality cover refresh")
+	}
+	if len(manager.forceTasks) != 0 {
+		t.Fatalf("wide cover was queued: %d", len(manager.forceTasks))
+	}
+}
+
+func encodeTestCover(t *testing.T, width, height int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	data := buf.Bytes()
+	if len(data) < int(minValidCoverSizeBytes) {
+		data = append(data, make([]byte, int(minValidCoverSizeBytes)-len(data))...)
+	}
+	return data
 }

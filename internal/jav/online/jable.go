@@ -40,6 +40,8 @@ type Source struct {
 	StreamType string
 	// Kind is "stream" for full videos and "trailer" for provider samples.
 	Kind string
+	// Qualities maps quality labels (4k/1080p/...) to their stream URLs.
+	Qualities map[string]string
 }
 
 var (
@@ -221,7 +223,7 @@ func curlFetch(ctx context.Context, target string) (string, int, error) {
 		"-w", "\n%{http_code}",
 		target,
 	}
-	out, err := exec.CommandContext(ctx, bin, args...).Output()
+	out, err := util.BackgroundCommandContext(ctx, bin, args...).Output()
 	if err != nil {
 		return "", 0, err
 	}

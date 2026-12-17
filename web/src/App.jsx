@@ -269,7 +269,6 @@ export default function App() {
     playerIndex,
     playerOnline,
     selectPlayerVideo,
-    closePlayer,
     onlineVerificationUrl,
     closeOnlineVerification,
     playerStartTime,
@@ -295,6 +294,9 @@ export default function App() {
     playVideos,
     handleJavPlay,
     handleJavOnlinePlay,
+    handleJavTrailerPlay,
+    prefetchJavTrailer,
+    closePlayerWithTrailerCancel,
     handleJavOpenFile,
     handleJavRevealFile,
     openVideoScreenshots,
@@ -472,6 +474,8 @@ export default function App() {
   const javCardActions = {
     onPlay: handleJavPlay,
     onPlayOnline: handleJavOnlinePlay,
+    onPlayTrailer: handleJavTrailerPlay,
+    onPrefetchTrailer: prefetchJavTrailer,
     onOpenFile: handleJavOpenFile,
     alternatePlayerLabel,
     onRevealFile: handleJavRevealFile,
@@ -796,7 +800,13 @@ export default function App() {
         subtitleEnabled={configFlag(config?.subtitle_auto_download)}
         hotkeys={config?.player_hotkeys}
         showHotkeyHint={configFlag(config?.browser_player_show_hotkey_hint, true)}
-        onClose={closePlayer}
+        onClose={closePlayerWithTrailerCancel}
+        onPlayTrailer={(video) => {
+          const javItem = useStore
+            .getState()
+            .javItems?.find((entry) => Number(entry.id) === Number(video?.jav_id))
+          if (javItem) handleJavTrailerPlay(javItem)
+        }}
       />
 
       <OnlineVerificationModal

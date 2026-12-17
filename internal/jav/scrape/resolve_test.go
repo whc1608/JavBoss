@@ -190,9 +190,9 @@ func TestProvidersForCode(t *testing.T) {
 			want: []Provider{ProviderAvmoo},
 		},
 		{
-			name: "other uses javbus",
+			name: "other falls back past javbus",
 			code: "IPX-228",
-			want: []Provider{ProviderJavBus},
+			want: []Provider{ProviderJavBus, ProviderAvmoo, ProviderJavDatabase},
 		},
 	}
 	for _, tt := range tests {

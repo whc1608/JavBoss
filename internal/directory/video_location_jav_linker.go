@@ -6,9 +6,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"javboss/internal/common/logging"
 	"javboss/internal/db"
+	"javboss/internal/jav/rescrape"
 	"javboss/internal/jav/scrape"
 	"javboss/internal/jav/scrape/cover"
 	"javboss/internal/models"
@@ -176,6 +178,21 @@ func processVideoLocationJavLink(ctx context.Context, locationID int64) error {
 	return nil
 }
 
+// backfillLinkedJav finishes metadata for a record that was created from a
+// recommendation and later linked to a real video. Only missing fields are
+// written, so user edits are never overwritten.
+func backfillLinkedJav(ctx context.Context, item *models.Jav) {
+	scrapeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	info, err := scrape.ResolveJavByCodes(scrapeCtx, []string{item.Code}, []string{item.Code})
+	if err != nil || info == nil {
+		return
+	}
+	if _, err := rescrape.FillMissingMetadata(scrapeCtx, db.Default(), item, info); err != nil {
+		logging.Error("backfill linked jav code=%s: %v", item.Code, err)
+	}
+}
+
 func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []string) bool {
 	for _, code := range possibleCodes {
 		existJav, err := db.Default().GetJavByCode(ctx, code)
@@ -190,6 +207,11 @@ func linkExistingJav(ctx context.Context, v *db.JavScanVideo, possibleCodes []st
 			logging.Error("set video location jav failed location=%d code=%s err=%v", v.LocationID, code, err)
 		} else {
 			enqueueCover(existJav.Code)
+			// A new video linking to a recommendation-created (incomplete)
+			// record must finish scraping it, otherwise the metadata stays blank.
+			if rescrape.IsIncomplete(existJav) {
+				backfillLinkedJav(ctx, existJav)
+			}
 		}
 		return true
 	}
