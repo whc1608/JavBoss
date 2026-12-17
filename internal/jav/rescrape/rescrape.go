@@ -41,8 +41,13 @@ type Stats struct {
 
 // IsIncomplete reports scrape-only fields that are still missing.
 func IsIncomplete(item *models.Jav) bool {
-	return item.ReleaseUnix <= 0 || item.DurationMin <= 0 ||
-		item.StudioID == nil || item.SeriesID == nil
+	if item.ReleaseUnix <= 0 || item.DurationMin <= 0 ||
+		item.StudioID == nil || item.SeriesID == nil {
+		return true
+	}
+	// 演员和标签也参与推荐打分（同演员 3 分、同标签按稀有度加权），
+	// 缺这两项的作品即便其它字段齐全也应补一次，否则永远进不了推荐候选。
+	return item.IdolCount == 0 || item.TagCount == 0
 }
 
 // IsLowResCover reports whether the existing cover is a small thumbnail that
@@ -151,6 +156,22 @@ func FillMissingMetadata(ctx context.Context, store *dbpkg.Store, item *models.J
 			return false, fmt.Errorf("update jav id=%d: %w", item.ID, err)
 		}
 	}
+	// 上游把 series / idols 写入改成接收 JavEnrichmentItem，内部用 sameMovie
+	// （比对 code + release_unix）确认记录没被并发改动。
+	// 上面的 UpdateJav 可能刚把 release_unix 写进库，快照必须用更新后的值，
+	// 否则校验失败、series 静默丢失。这里统一构造一份给后续几步复用。
+	releaseUnix := item.ReleaseUnix
+	if updates.ReleaseUnix != nil {
+		releaseUnix = *updates.ReleaseUnix
+	}
+	enrichItem := dbpkg.JavEnrichmentItem{
+		ID:           item.ID,
+		Code:         item.Code,
+		ReleaseUnix:  releaseUnix,
+		StudioID:     item.StudioID,
+		SeriesID:     item.SeriesID,
+		IsUncensored: item.IsUncensored,
+	}
 	if item.StudioID == nil && strings.TrimSpace(info.Studio) != "" {
 		if _, err := store.UpdateJavStudioIfMissing(ctx, item.ID, info.Studio); err != nil {
 			return changed, fmt.Errorf("update studio id=%d: %w", item.ID, err)
@@ -158,26 +179,28 @@ func FillMissingMetadata(ctx context.Context, store *dbpkg.Store, item *models.J
 		changed = true
 	}
 	if item.SeriesID == nil && strings.TrimSpace(info.Series) != "" {
-		// 上游把 series 写入改成接收 JavEnrichmentItem，内部用 sameMovie
-		// （比对 code + release_unix）确认记录没被并发改动。
-		// 上面的 UpdateJav 可能刚把 release_unix 写进库，快照必须用更新后的值，
-		// 否则校验失败、series 静默丢失。
-		releaseUnix := item.ReleaseUnix
-		if updates.ReleaseUnix != nil {
-			releaseUnix = *updates.ReleaseUnix
-		}
-		enrichItem := dbpkg.JavEnrichmentItem{
-			ID:           item.ID,
-			Code:         item.Code,
-			ReleaseUnix:  releaseUnix,
-			StudioID:     item.StudioID,
-			SeriesID:     item.SeriesID,
-			IsUncensored: item.IsUncensored,
-		}
 		if _, err := store.UpdateJavSeriesIfMissing(ctx, enrichItem, info.Series); err != nil {
 			return changed, fmt.Errorf("update series id=%d: %w", item.ID, err)
 		}
 		changed = true
+	}
+	// 演员：推荐打分里权重最高（同演员 3 分），缺失时补写。
+	// 只在该作品还没有任何演员关联时写入，避免覆盖已有的人工修正。
+	if item.IdolCount == 0 && len(info.Actors) > 0 {
+		actorProvider := info.Provider
+		if updated, err := store.AppendJavIdolsIfMissingForProvider(ctx, enrichItem, info.Actors, actorProvider); err != nil {
+			return changed, fmt.Errorf("update idols id=%d: %w", item.ID, err)
+		} else if updated {
+			changed = true
+		}
+	}
+	// 标签：冷门标签在打分里可能拿到 3 分以上，同样值得补。
+	if item.TagCount == 0 && len(info.Tags) > 0 {
+		if updated, err := store.AppendJavTagsIfMissing(ctx, item.ID, info.Tags, info.Provider); err != nil {
+			return changed, fmt.Errorf("update tags id=%d: %w", item.ID, err)
+		} else if updated {
+			changed = true
+		}
 	}
 	return changed, nil
 }

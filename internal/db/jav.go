@@ -308,6 +308,12 @@ func (store *Store) ListSimilarJavs(ctx context.Context, javID int64, limit int,
     WHERE jtm.jav_id = j.id AND jtm.jav_tag_id IN ?)`)
 		args = append(args, tagIDs)
 	}
+	// 评分只作为兜底补位信号，不参与主评分体系。
+	// 主排序必须保持「同演员 > 同系列 > 同片商 > 同标签」的既有契约，
+	// 否则会打乱上游测试锁定的结果顺序。
+	//
+	// 源作品没有任何关联信号时直接返回空：这种记录本身没有可比对的依据，
+	// 用「高分作品」硬凑推荐只会让结果看起来随机。
 	if len(scoreParts) == 0 {
 		return []JavSimilarItem{}, nil
 	}
@@ -335,6 +341,31 @@ LIMIT ?`
 	var candidates []JavSimilarItem
 	if err := store.conn.WithContext(ctx).Raw(query, args...).Scan(&candidates).Error; err != nil {
 		return nil, fmt.Errorf("list similar javs: %w", err)
+	}
+	if len(candidates) < limit {
+		// 严格信号命中太少时，退化为「高质量 + 同片商」推荐：
+		// 用户明确表示不强制同演员/同系列，评分不低、风格相近即可。
+		fallback := `SELECT j.id, j.code, j.title, j.zh_title, j.rating, j.jl_rating, j.favorite_rating, j.series_id
+FROM jav j
+` + innerWhere + `
+  AND (j.jl_rating >= 6.5 OR j.rating >= 3.5)
+ORDER BY (CASE WHEN j.jl_rating > 0 THEN j.jl_rating ELSE j.rating * 2 END) DESC,
+         j.favorite_rating DESC, j.id DESC
+LIMIT ?`
+		fArgs := []any{javID, candidateLimit}
+		var extra []JavSimilarItem
+		if err := store.conn.WithContext(ctx).Raw(fallback, fArgs...).Scan(&extra).Error; err == nil && len(extra) > 0 {
+			seen := make(map[int64]struct{}, len(candidates))
+			for _, item := range candidates {
+				seen[item.ID] = struct{}{}
+			}
+			for _, item := range extra {
+				if _, ok := seen[item.ID]; ok {
+					continue
+				}
+				candidates = append(candidates, item)
+			}
+		}
 	}
 	items := store.diversifySimilarJavs(ctx, javID, candidates, limit)
 	store.attachSimilarReasons(ctx, items, idolIDs, tagIDs, source.SeriesID, source.StudioID)
@@ -3802,6 +3833,44 @@ func (store *Store) AppendJavIdolsIfMissingForProvider(ctx context.Context, item
 		return false, errors.New("jav id cannot be zero")
 	}
 	return store.appendJavIdolsIfMissingForProvider(ctx, item, names, provider)
+}
+
+// AppendJavTagsIfMissing adds tag mappings only when the record has none yet.
+// 本地新增：重刮削补元数据时用。推荐打分依赖标签，而历史记录普遍缺标签；
+// 只在完全为空时写入，避免覆盖用户手动调整过的标签。
+func (store *Store) AppendJavTagsIfMissing(ctx context.Context, javID int64, tagNames []string, provider metadata.Provider) (bool, error) {
+	if javID == 0 {
+		return false, errors.New("jav id cannot be zero")
+	}
+	names := make([]string, 0, len(tagNames))
+	for _, name := range tagNames {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return false, nil
+	}
+	var updated bool
+	err := store.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var existing int64
+		if err := tx.Model(&models.JavTagMap{}).Where("jav_id = ?", javID).Count(&existing).Error; err != nil {
+			return fmt.Errorf("count jav tag maps: %w", err)
+		}
+		if existing > 0 {
+			return nil
+		}
+		tags, err := ensureJavTagsTx(tx, names, provider)
+		if err != nil {
+			return err
+		}
+		if err := replaceJavTagsForProviderTx(tx, javID, tags, provider); err != nil {
+			return err
+		}
+		updated = len(tags) > 0
+		return nil
+	})
+	return updated, err
 }
 
 func saveJavInfoTx(tx *gorm.DB, info *metadata.JavInfo, now ...time.Time) (*models.Jav, error) {

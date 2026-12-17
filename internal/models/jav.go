@@ -112,6 +112,9 @@ type Jav struct {
 	Idols         []JavIdol `json:"idols,omitempty" gorm:"many2many:jav_idol_map"`
 	Videos        []Video   `json:"videos,omitempty" gorm:"-"`
 	FavoriteCount int64     `json:"favorite_count" gorm:"-"`
+	// 重刮削判定用的轻量计数：只查数量，不加载完整的演员/标签关联。
+	IdolCount int64 `json:"idol_count" gorm:"-"`
+	TagCount  int64 `json:"tag_count" gorm:"-"`
 }
 
 type JavStudio struct {

@@ -29,10 +29,14 @@ func (store *Store) ListJavTitleTranslationItems(ctx context.Context) ([]models.
 
 // ListJavsForRescrape returns the metadata fields needed to decide whether a
 // record is incomplete, for every JAV in the library.
+// 本地新增：额外带出演员数与标签数（用子查询精确取，不整表预加载关联），
+// 让缺演员/标签的作品也能被判为需要刮削。
 func (store *Store) ListJavsForRescrape(ctx context.Context) ([]models.Jav, error) {
 	var items []models.Jav
 	if err := store.conn.WithContext(ctx).
-		Select("id", "code", "title", "zh_title", "release_unix", "duration_min", "studio_id", "series_id").
+		Select(`id, code, title, zh_title, release_unix, duration_min, studio_id, series_id,
+			(SELECT COUNT(*) FROM jav_idol_map jim WHERE jim.jav_id = jav.id) AS idol_count,
+			(SELECT COUNT(*) FROM jav_tag_map jtm WHERE jtm.jav_id = jav.id) AS tag_count`).
 		Order("id").Find(&items).Error; err != nil {
 		return nil, fmt.Errorf("list javs for rescrape: %w", err)
 	}

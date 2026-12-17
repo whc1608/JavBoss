@@ -44,12 +44,30 @@ func writeCover(t *testing.T, dir, code, ext string, width, height int) {
 func TestIsIncomplete(t *testing.T) {
 	studio := int64(1)
 	series := int64(2)
-	complete := models.Jav{ReleaseUnix: 1, DurationMin: 1, StudioID: &studio, SeriesID: &series}
+	// 演员与标签也参与推荐打分，因此它们缺失同样视为不完整。
+	complete := models.Jav{
+		ReleaseUnix: 1, DurationMin: 1, StudioID: &studio, SeriesID: &series,
+		IdolCount: 2, TagCount: 3,
+	}
 	if IsIncomplete(&complete) {
 		t.Fatal("complete record reported incomplete")
 	}
-	if !IsIncomplete(&models.Jav{ReleaseUnix: 1, DurationMin: 1, StudioID: &studio}) {
+	if !IsIncomplete(&models.Jav{
+		ReleaseUnix: 1, DurationMin: 1, StudioID: &studio, IdolCount: 1, TagCount: 1,
+	}) {
 		t.Fatal("missing series must be incomplete")
+	}
+	if !IsIncomplete(&models.Jav{
+		ReleaseUnix: 1, DurationMin: 1, StudioID: &studio, SeriesID: &series,
+		IdolCount: 0, TagCount: 3,
+	}) {
+		t.Fatal("missing idols must be incomplete")
+	}
+	if !IsIncomplete(&models.Jav{
+		ReleaseUnix: 1, DurationMin: 1, StudioID: &studio, SeriesID: &series,
+		IdolCount: 2, TagCount: 0,
+	}) {
+		t.Fatal("missing tags must be incomplete")
 	}
 }
 
