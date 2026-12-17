@@ -1,0 +1,22 @@
+# Normalize line endings to LF in the repository and working tree.
+* text=auto eol=lf
+
+# Binary files must never be line-ending normalized.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.svg binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.eot binary
+*.exe binary
+*.dll binary
+*.zip binary
+*.gz binary
+*.pdf binary
+*.db binary
+*.sqlite binary

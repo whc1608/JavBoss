@@ -16,3 +16,13 @@ release/
 temp
 internal/bin/
 bin
+
+# 本地构建产物
+*.exe
+server.exe
+javboss-release.exe
+
+# 本地发布的 userscript 副本（源文件在 CodeBuddy/scripts，由 publish-userscript.ps1 同步过来）
+# javboss-online.user.js 是本地源码，不在此列
+web/public/laosiji-new.js
+web/public/laosiji-amane.js
