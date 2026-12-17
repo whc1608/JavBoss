@@ -24,6 +24,19 @@ func OpenFile(path string) error {
 	return nil
 }
 
+// OpenURL opens an HTTP(S) URL in the preferred browser. On Windows this is
+// Microsoft Edge when installed; otherwise the system default browser is used.
+func OpenURL(rawURL string) error {
+	if handled, err := openURLInBrowser(rawURL); handled {
+		if err != nil {
+			logging.Info("open url in edge failed, falling back to default browser: %v", err)
+		} else {
+			return nil
+		}
+	}
+	return OpenFile(rawURL)
+}
+
 // RevealFile opens the containing folder and highlights the file when supported.
 func RevealFile(path string) error {
 	cmd, err := buildOpenCommand(path, true)
