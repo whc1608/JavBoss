@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,15 @@ type queue struct {
 const (
 	minValidCoverSizeBytes int64 = 5 * 1024
 	coverProviderTimeout         = 8 * time.Second
+
+	// 本地新增：只看文件大小会把 200px 宽的缩略图当成合格封面。
+	// 详情页需要至少 480px 宽才不糊；低于此宽度视为无效，允许重下。
+	minValidCoverWidth = 480
+	// 刷新已有封面时的目标宽度。主流数据源封面多在 840px 左右，
+	// 阈值抬高会让每张封面都把全部 provider 试一遍，反而触发限流。
+	minRefreshCoverWidth = 800
+	// 下载封面时争取的最低宽度：再好但更窄的图不予采用。
+	minPreferredCoverWidth = 800
 )
 
 var errInvalidCover = errors.New("invalid cover")
@@ -137,6 +147,42 @@ func (m *queue) clearScheduled(code string) {
 type download struct {
 	done chan struct{}
 	err  error
+}
+
+// refreshLowQualityCovers re-downloads cached covers that are too narrow for the
+// detail view. It runs once after startup and is rate limited so it never floods
+// the providers.
+// 本地新增：上游只用文件大小判断封面是否合格，历史上存下的窄封面不会自愈，
+// 这里在启动后台补扫一遍。
+func (m *queue) refreshLowQualityCovers(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	entries, err := os.ReadDir(m.coverDir)
+	if err != nil {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if !slices.Contains(knownExts, ext) {
+			continue
+		}
+		// 宽度达标的跳过；探测失败（损坏/非图片）的也交给队列重下，由常规校验兜底。
+		if width, ok := coverImageWidth(filepath.Join(m.coverDir, entry.Name())); ok && width >= minRefreshCoverWidth {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		m.Enqueue(strings.TrimSuffix(entry.Name(), ext))
+	}
 }
 
 // Ensure waits for an existing download, including covers requested by the API.
@@ -348,6 +394,16 @@ func downloadCover(ctx context.Context, coverDir, code, coverURL string) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("%w: file (%d bytes) is not a decodable image", errInvalidCover, written)
 	}
+	// 本地新增：已有封面比新图更宽时保留旧的。
+	// 否则一次低分辨率重试会把已经拿到的 1200px 封面覆盖成 840px。
+	if oldPath, oldOK := FindPath(coverDir, code); oldOK {
+		if oldWidth, ok := coverImageWidth(oldPath); ok {
+			if newWidth, ok := coverImageWidth(tmp); ok && newWidth < oldWidth {
+				_ = os.Remove(tmp)
+				return nil
+			}
+		}
+	}
 	removeCoverFiles(coverDir, code)
 	if err := os.Rename(tmp, target); err != nil {
 		_ = os.Remove(tmp)
@@ -417,6 +473,21 @@ func FindPath(dir, code string) (string, bool) {
 	return "", false
 }
 
+// coverImageWidth reports the decoded pixel width of a cover file.
+// 本地新增：用于区分「够大但不清楚」的窄封面（只靠文件大小判断不出来）。
+func coverImageWidth(path string) (int, bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	cfg, _, err := image.DecodeConfig(f)
+	if err != nil || cfg.Width <= 0 {
+		return 0, false
+	}
+	return cfg.Width, true
+}
+
 func isValidCoverFile(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() {
@@ -427,6 +498,13 @@ func isValidCoverFile(path string) bool {
 	}
 	blacklisted, err := isBlacklistedCoverFile(path, info.Size())
 	return err == nil && !blacklisted
+}
+
+// isSharpCover reports whether an existing cover is wide enough for the detail
+// view. 本地新增：只用于「要不要重下」的判断，不影响文件是否可用。
+func isSharpCover(path string) bool {
+	width, ok := coverImageWidth(path)
+	return ok && width >= minRefreshCoverWidth
 }
 
 func isDecodableCoverFile(path string) bool {
