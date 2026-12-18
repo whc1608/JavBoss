@@ -135,6 +135,15 @@ func (b *Browser) LookupOne(ctx context.Context, baseURL, code string, opts Swee
 			return Score{}, errors.New("javlibrary: Cloudflare challenge was not cleared in time; complete the verification in the browser window and retry")
 		}
 		logging.Info("javlibrary: challenge cleared for %s", code)
+		// The clearance lands while the page is still reloading; poll again
+		// instead of reading an empty snapshot as "unrated".
+		snapshot, err = b.waitForDetail(ctx, opts)
+		if err != nil {
+			return Score{}, err
+		}
+		if snapshot.Challenge {
+			return Score{}, errors.New("javlibrary: Cloudflare challenge reappeared after clearance")
+		}
 	}
 
 	// A keyword that matches several titles lands on a result list rather than a
