@@ -308,6 +308,7 @@ export async function fetchJavs({
   sort = '',
   seed = null,
   favoriteGroupId = null,
+  includeLocal = true,
   signal,
 } = {}) {
   const params = javFilterParams({
@@ -324,6 +325,7 @@ export async function fetchJavs({
     favoriteRatingMin,
     favoriteRatingMax,
     favoriteGroupId,
+    includeLocal,
   })
   params.set('limit', String(limit))
   params.set('offset', String(offset))
