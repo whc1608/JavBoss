@@ -103,6 +103,26 @@ after(async () => {
   chromeSessions.clear()
 })
 
+// CI runs one fixture server per shard and passes it to every test file through
+// the environment, so a shard pays the Vite startup cost once. Locally the
+// module-level cache below already memoises servers; both paths share the same
+// openBrowser contract.
+let sharedServer
+
+export async function globalSetup() {
+  const entry = await getViteServer('node_modules/.vite-browser-shard', [])
+  sharedServer = entry
+  process.env.JAVBOSS_TEST_ORIGIN = entry.origin
+}
+
+export async function globalTeardown() {
+  if (!sharedServer) return
+  await sharedServer.server.close()
+  viteServers.delete(serverKey('node_modules/.vite-browser-shard', []))
+  sharedServer = null
+  delete process.env.JAVBOSS_TEST_ORIGIN
+}
+
 export function browserPoolStats() {
   return {
     chromeProcesses: chromeSessions.size,
@@ -115,7 +135,10 @@ export async function openBrowser(
   t,
   { cacheDir = 'node_modules/.vite-app-test', plugins = [], chromeArgs = [] } = {}
 ) {
-  const { origin } = await getViteServer(cacheDir, plugins)
+  // A shard-wide server only fits tests that need no custom transforms or
+  // middleware; those still spin up their own instance below.
+  const sharedOrigin = plugins.length === 0 ? process.env.JAVBOSS_TEST_ORIGIN : ''
+  const origin = sharedOrigin || (await getViteServer(cacheDir, plugins)).origin
   const { command: browserCommand } = await getChromeSession(chromeArgs)
 
   const { result: browserVersion } = await browserCommand('Browser.getVersion')
