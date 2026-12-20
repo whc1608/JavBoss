@@ -20,6 +20,7 @@ test('bulk selection retains every JAV filter and the resolved sort', () => {
         javFavoriteRatingMin: 2.5,
         javFavoriteRatingMax: 4,
         javFavoriteGroupId: 5,
+        javListIncludeLocal: false,
       },
       'release_date_asc'
     ),
@@ -37,6 +38,7 @@ test('bulk selection retains every JAV filter and the resolved sort', () => {
       favoriteRatingMin: 2.5,
       favoriteRatingMax: 4,
       favoriteGroupId: 5,
+      includeLocal: false,
       sort: 'release_date_asc',
     }
   )

@@ -64,9 +64,9 @@ function JavCard(props) {
   const [similarJlRatings, setSimilarJlRatings] = useState({})
   const [similarNote, setSimilarNote] = useState('')
   const [similarPage, setSimilarPage] = useState(0)
-  // 与顶栏共用同一个 store 值：卡片里的开关改动会同时刷新主列表。
-  const similarIncludeLocal = useStore((state) => state.javIncludeLocal !== false)
-  const setSimilarIncludeLocal = useStore((state) => state.setJavIncludeLocal)
+  // 推荐面板有自己的开关，与主列表互不影响：默认不含本地，方便发现新作品。
+  const similarIncludeLocal = useStore((state) => state.javSimilarIncludeLocal !== false)
+  const setSimilarIncludeLocal = useStore((state) => state.setJavSimilarIncludeLocal)
   const [similarLoading, setSimilarLoading] = useState(false)
   const [similarError, setSimilarError] = useState('')
   const similarCloseTimerRef = useRef(null)

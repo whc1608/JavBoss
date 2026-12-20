@@ -89,8 +89,8 @@ export default function App() {
     javFavoriteRatingMin,
     javFavoriteRatingMax,
     javFavoriteGroupId,
-    javIncludeLocal,
-    setJavIncludeLocal,
+    javListIncludeLocal,
+    setJavListIncludeLocal,
     javItems,
     loadJavTags,
     idolProfileFilters,
@@ -138,8 +138,8 @@ export default function App() {
       javFavoriteRatingMin: s.javFavoriteRatingMin,
       javFavoriteRatingMax: s.javFavoriteRatingMax,
       javFavoriteGroupId: s.javFavoriteGroupId,
-      javIncludeLocal: s.javIncludeLocal,
-      setJavIncludeLocal: s.setJavIncludeLocal,
+      javListIncludeLocal: s.javListIncludeLocal,
+      setJavListIncludeLocal: s.setJavListIncludeLocal,
       javItems: s.javItems,
       loadJavTags: s.loadJavTags,
       idolProfileFilters: s.idolProfileFilters,
@@ -552,9 +552,9 @@ export default function App() {
     onTagClick: handleJavTagClick,
   }
 
-  // 「含本地」由 store 持有：列表查询与推荐面板读同一个值，切换后列表会自动重新加载。
-  const similarIncludeLocal = javIncludeLocal !== false
-  const setSimilarIncludeLocal = setJavIncludeLocal
+  // 顶栏开关只管主列表；推荐面板在卡片里有自己的开关。
+  const listIncludeLocal = javListIncludeLocal !== false
+  const setListIncludeLocal = setJavListIncludeLocal
   if (migration)
     return (
       <main className="page-main p-6" aria-busy={!migration.error}>
@@ -713,10 +713,8 @@ export default function App() {
         onRandomClick={
           !isJavMode ? handleVideoRandomClick : javTab === 'list' ? handleJavRandomClick : null
         }
-        similarIncludeLocal={similarIncludeLocal}
-        onSimilarIncludeLocalChange={
-          isJavMode && javTab === 'list' ? setSimilarIncludeLocal : undefined
-        }
+        listIncludeLocal={listIncludeLocal}
+        onListIncludeLocalChange={isJavMode && javTab === 'list' ? setListIncludeLocal : undefined}
         onSearchInputChange={isJavMode ? setJavSearchInput : setSearchInput}
         onSubmitSearch={isJavMode ? submitJavSearch : submitSearch}
         searchHref={searchHref}

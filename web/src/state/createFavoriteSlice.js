@@ -1,8 +1,5 @@
 import { favoriteGroupFilters, reconcileFavoriteGroupPins } from '@/features/favorites/filterState'
-import {
-  readSimilarIncludeLocal,
-  writeSimilarIncludeLocal,
-} from '@/features/jav/hooks/useSimilarIncludeLocal'
+import { readIncludeLocal, writeIncludeLocal } from '@/features/jav/hooks/includeLocalPreference'
 import {
   fetchJavFavoriteSelection,
   fetchJavFavoriteGroups,
@@ -104,9 +101,10 @@ export function createFavoriteSlice({ set, get }) {
     javFavoriteRatingMin: 0.5,
     javFavoriteRatingMax: 5,
     javFavoriteGroupId: null,
-    // 顶栏「含本地」开关。它既过滤推荐面板，也决定收藏夹里能否看到只有元数据的
-    // 作品，所以放在 store 里让列表查询与开关共享同一份状态。
-    javIncludeLocal: readSimilarIncludeLocal(),
+    // 「含本地」按作用域各存一份，互不影响：
+    // javListIncludeLocal 控制主列表与收藏夹，javSimilarIncludeLocal 控制卡片推荐面板。
+    javListIncludeLocal: readIncludeLocal('list'),
+    javSimilarIncludeLocal: readIncludeLocal('similar'),
     idolFavoriteGroupId: null,
     favoriteGroupsByType: {
       jav: [],
@@ -224,10 +222,17 @@ export function createFavoriteSlice({ set, get }) {
       const next = Number.isFinite(parsed) && parsed > 0 ? parsed : null
       set({ idolFavoriteGroupId: next, idolTempSort: '', idolPage: 1 })
     },
-    setJavIncludeLocal: (value) => {
+    // 主列表开关：只影响列表查询，切换后回到第一页重新加载。
+    setJavListIncludeLocal: (value) => {
       const next = Boolean(value)
-      set({ javIncludeLocal: next, javPage: 1, javRandomMode: false, javRandomSeed: null })
-      writeSimilarIncludeLocal(next)
+      set({ javListIncludeLocal: next, javPage: 1, javRandomMode: false, javRandomSeed: null })
+      writeIncludeLocal('list', next)
+    },
+    // 推荐面板开关：只影响相似推荐的取数，不动主列表。
+    setJavSimilarIncludeLocal: (value) => {
+      const next = Boolean(value)
+      set({ javSimilarIncludeLocal: next })
+      writeIncludeLocal('similar', next)
     },
     setJavFavoriteGroupId: (id) => {
       const parsed = Number(id)

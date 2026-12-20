@@ -378,8 +378,8 @@ export default function TopBar({
   onIdolProfileFilterChange,
   onHome,
   onRandomClick,
-  similarIncludeLocal = true,
-  onSimilarIncludeLocalChange,
+  listIncludeLocal = true,
+  onListIncludeLocalChange,
   onOpenFavoriteGroups,
   onOpenFilterEditor,
   onOpenVideoTags,
@@ -652,7 +652,7 @@ export default function TopBar({
             </button>
           ) : null}
 
-          {onSimilarIncludeLocalChange ? (
+          {onListIncludeLocalChange ? (
             <label
               className="filter-action-button cursor-pointer select-none"
               title={zh(
@@ -662,8 +662,8 @@ export default function TopBar({
             >
               <Switch
                 size="small"
-                checked={Boolean(similarIncludeLocal)}
-                onChange={(event) => onSimilarIncludeLocalChange(event.target.checked)}
+                checked={Boolean(listIncludeLocal)}
+                onChange={(event) => onListIncludeLocalChange(event.target.checked)}
                 inputProps={{ 'aria-label': zh('包含本地已有', 'Include local items') }}
                 sx={{ ml: 0.25, mr: -0.5 }}
               />
