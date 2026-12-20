@@ -4,7 +4,6 @@ import Tooltip from '@/shared/ui/Tooltip'
 import CropRoundedIcon from '@mui/icons-material/CropRounded'
 import JavCoverCropModal from '@/features/jav/components/JavCoverCropModal'
 import useJavItemActions from '@/features/jav/hooks/useJavItemActions'
-import useSimilarIncludeLocal from '@/features/jav/hooks/useSimilarIncludeLocal'
 import { fetchJavSimilar, fetchJavSimilarFresh, resolveJavByCode } from '@/features/jav/api'
 import { JavCoverImage, IdolTagList, JavTagList } from '@/features/jav/components/JavCardTags'
 import { JavDetailNavigationContext } from '@/navigation/javDetailNavigation'
@@ -65,7 +64,9 @@ function JavCard(props) {
   const [similarJlRatings, setSimilarJlRatings] = useState({})
   const [similarNote, setSimilarNote] = useState('')
   const [similarPage, setSimilarPage] = useState(0)
-  const [similarIncludeLocal, setSimilarIncludeLocal] = useSimilarIncludeLocal()
+  // 与顶栏共用同一个 store 值：卡片里的开关改动会同时刷新主列表。
+  const similarIncludeLocal = useStore((state) => state.javIncludeLocal !== false)
+  const setSimilarIncludeLocal = useStore((state) => state.setJavIncludeLocal)
   const [similarLoading, setSimilarLoading] = useState(false)
   const [similarError, setSimilarError] = useState('')
   const similarCloseTimerRef = useRef(null)

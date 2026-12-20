@@ -1,5 +1,9 @@
 import { favoriteGroupFilters, reconcileFavoriteGroupPins } from '@/features/favorites/filterState'
 import {
+  readSimilarIncludeLocal,
+  writeSimilarIncludeLocal,
+} from '@/features/jav/hooks/useSimilarIncludeLocal'
+import {
   fetchJavFavoriteSelection,
   fetchJavFavoriteGroups,
   deleteJavFavoriteGroup,
@@ -100,6 +104,9 @@ export function createFavoriteSlice({ set, get }) {
     javFavoriteRatingMin: 0.5,
     javFavoriteRatingMax: 5,
     javFavoriteGroupId: null,
+    // 顶栏「含本地」开关。它既过滤推荐面板，也决定收藏夹里能否看到只有元数据的
+    // 作品，所以放在 store 里让列表查询与开关共享同一份状态。
+    javIncludeLocal: readSimilarIncludeLocal(),
     idolFavoriteGroupId: null,
     favoriteGroupsByType: {
       jav: [],
@@ -216,6 +223,11 @@ export function createFavoriteSlice({ set, get }) {
       const parsed = Number(id)
       const next = Number.isFinite(parsed) && parsed > 0 ? parsed : null
       set({ idolFavoriteGroupId: next, idolTempSort: '', idolPage: 1 })
+    },
+    setJavIncludeLocal: (value) => {
+      const next = Boolean(value)
+      set({ javIncludeLocal: next, javPage: 1, javRandomMode: false, javRandomSeed: null })
+      writeSimilarIncludeLocal(next)
     },
     setJavFavoriteGroupId: (id) => {
       const parsed = Number(id)

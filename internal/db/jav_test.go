@@ -4482,3 +4482,60 @@ func TestIdolProfileAddsOnlyUnambiguousAliases(t *testing.T) {
 		t.Fatalf("alias lookup: %#v, %v", got, err)
 	}
 }
+
+// 收藏夹里可以包含只有元数据的作品（从推荐里打开后收藏的那种）。顶栏「含本地」
+// 开关决定它们是否出现：打开时只看本地，关掉后收藏夹才还原成「我收藏了什么」。
+func TestSearchJavFavoritesRespectIncludeLocal(t *testing.T) {
+	deps := newTestDependencies()
+	db := openTestDB(deps, t)
+	ctx := context.Background()
+
+	localItem := models.Jav{Code: "LOC-001", Title: "Local work", FetchedAt: time.Unix(1710000000, 0).UTC()}
+	remoteItem := models.Jav{Code: "REM-001", Title: "Metadata only", FetchedAt: time.Unix(1710000000, 0).UTC()}
+	for _, record := range []*models.Jav{&localItem, &remoteItem} {
+		if err := db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := models.Directory{Path: t.TempDir()}
+	video := models.Video{Fingerprint: "include-local-option"}
+	if err := db.Create(&dir).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&models.VideoLocation{
+		VideoID: video.ID, DirectoryID: dir.ID,
+		RelativePath: "loc.mp4", Filename: "loc.mp4", JavID: &localItem.ID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	group := models.JavFavoriteGroup{Name: "Mixed", EntityType: JavFavoriteEntityJav}
+	if err := db.Create(&group).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.store.AddJavsToFavoriteGroups(ctx, []int64{localItem.ID, remoteItem.ID}, []int64{group.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name          string
+		includeRemote bool
+		want          int64
+	}{
+		{"含本地打开时只看本地作品", false, 1},
+		{"关掉含本地后元数据作品也出现", true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			filters := JavSearchFilters{StudioID: -1, FavoriteGroupID: group.ID, IncludeRemote: tc.includeRemote}
+			items, total, err := deps.store.SearchJavWithPrefixFilters(ctx, nil, nil, "", "", "code", 20, 0, nil, nil, filters)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if total != tc.want || int64(len(items)) != tc.want {
+				t.Fatalf("total=%d items=%d, want %d", total, len(items), tc.want)
+			}
+		})
+	}
+}

@@ -350,6 +350,7 @@ export function javFilterParams({
   favoriteRatingMin = 0.5,
   favoriteRatingMax = 5,
   favoriteGroupId = null,
+  includeLocal = true,
 } = {}) {
   const params = new URLSearchParams()
   if (search) params.set('search', search)
@@ -366,6 +367,8 @@ export function javFilterParams({
     params.set('favorite_rating_max', String(favoriteRatingMax))
   }
   if (favoriteGroupId) params.set('favorite_group_id', String(favoriteGroupId))
+  // 只有关掉「含本地」时才传，避免给默认请求增加噪音参数。
+  if (!includeLocal) params.set('include_local', '0')
   return params
 }
 

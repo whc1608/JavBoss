@@ -608,6 +608,10 @@ type JavSearchFilters struct {
 	FavoriteGroupID   int64
 	FavoriteRatingMin *float64
 	FavoriteRatingMax *float64
+	// IncludeRemote lets works without a local file appear in the list. The zero
+	// value is false, so every existing caller keeps the historical "only works
+	// with local files" behaviour; only an explicit caller opts in.
+	IncludeRemote bool
 }
 
 // SearchJavWithPrefix lists Jav metadata filtered by an exact code prefix plus other filters.
@@ -1605,15 +1609,22 @@ func (store *Store) JavMatchesFilter(ctx context.Context, id int64, idolIDs, tag
 func (store *Store) buildJavFilter(ctx context.Context, idolIDs []int64, tagIDs []int64, search, prefix string, directoryIDs []int64, filters JavSearchFilters) *gorm.DB {
 	q := store.conn.WithContext(ctx).Model(&models.Jav{})
 	visibleTagProviders := visibleJavTagProviders()
-	// Only include JAV entries that have at least one active file location.
-	validLocation := store.conn.WithContext(ctx).
-		Table("video_location vl").
-		Select("1").
-		Joins("JOIN directory d ON d.id = vl.directory_id").
-		Where("vl.jav_id = jav.id").
-		Where(activeDirectoryWhereSQL("d"))
-	validLocation = applyDirectoryFilter(validLocation, "vl", directoryIDs)
-	q = q.Where("EXISTS (?)", validLocation)
+	hasDirectoryScope := len(directoryIDs) > 0
+	// 默认只看有本地文件的作品，与顶栏「含本地」开关一致：开关打开（IncludeRemote
+	// 为 false）时排除元数据作品，关掉后才允许它们出现。按目录筛选时目录本身就要
+	// 落到文件上，所以无论开关如何都要求本地文件。
+	requireLocalFile := !filters.IncludeRemote || hasDirectoryScope
+	if requireLocalFile {
+		// Only include JAV entries that have at least one active file location.
+		validLocation := store.conn.WithContext(ctx).
+			Table("video_location vl").
+			Select("1").
+			Joins("JOIN directory d ON d.id = vl.directory_id").
+			Where("vl.jav_id = jav.id").
+			Where(activeDirectoryWhereSQL("d"))
+		validLocation = applyDirectoryFilter(validLocation, "vl", directoryIDs)
+		q = q.Where("EXISTS (?)", validLocation)
+	}
 	if search != "" {
 		like := fmt.Sprintf("%%%s%%", search)
 		q = q.Where("code LIKE ? OR title LIKE ? OR zh_title LIKE ?", like, like, like)

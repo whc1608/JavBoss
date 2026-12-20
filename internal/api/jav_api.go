@@ -45,6 +45,10 @@ type javFilterQuery struct {
 	FavoriteGroupID   int64
 	FavoriteRatingMin *float64
 	FavoriteRatingMax *float64
+	// IncludeLocal mirrors the top-bar switch. Defaults to true so every existing
+	// caller keeps the "only works with local files" behaviour; turning it off
+	// lets works that only have metadata (e.g. starred from recommendations) show.
+	IncludeLocal bool
 }
 
 func (q javFilterQuery) filters() dbpkg.JavSearchFilters {
@@ -58,17 +62,19 @@ func (q javFilterQuery) filters() dbpkg.JavSearchFilters {
 		FavoriteGroupID:   q.FavoriteGroupID,
 		FavoriteRatingMin: q.FavoriteRatingMin,
 		FavoriteRatingMax: q.FavoriteRatingMax,
+		IncludeRemote:     !q.IncludeLocal,
 	}
 }
 
 func parseJavFilterQuery(c *gin.Context) (javFilterQuery, bool) {
 	query := javFilterQuery{
-		IdolIDs:  parseInt64CSV(c.Query("idol_ids")),
-		TagIDs:   parseInt64CSV(c.Query("tag_ids")),
-		Search:   strings.TrimSpace(c.Query("search")),
-		Prefix:   strings.TrimSpace(c.Query("prefix")),
-		StudioID: -1,
-		SoloOnly: queryBool(c, "solo", false),
+		IdolIDs:      parseInt64CSV(c.Query("idol_ids")),
+		TagIDs:       parseInt64CSV(c.Query("tag_ids")),
+		Search:       strings.TrimSpace(c.Query("search")),
+		Prefix:       strings.TrimSpace(c.Query("prefix")),
+		StudioID:     -1,
+		SoloOnly:     queryBool(c, "solo", false),
+		IncludeLocal: queryBool(c, "include_local", true),
 	}
 	// movie_type selects censored, uncensored, or unknown (NULL); omitted means all.
 	query.MovieType = strings.TrimSpace(c.Query("movie_type"))

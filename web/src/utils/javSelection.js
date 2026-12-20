@@ -13,6 +13,8 @@ export function javBulkQuery(state, sort) {
     favoriteRatingMin: state.javFavoriteRatingMin,
     favoriteRatingMax: state.javFavoriteRatingMax,
     favoriteGroupId: state.javFavoriteGroupId,
+    // 顶栏「含本地」开关同时决定收藏夹里能否看到只有元数据的作品。
+    includeLocal: state.javIncludeLocal !== false,
     sort,
   }
 }

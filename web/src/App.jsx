@@ -20,7 +20,6 @@ import useSectionNavigation from '@/navigation/useSectionNavigation'
 import useDocumentTitle from '@/shared/hooks/useDocumentTitle'
 import { buildLibraryPageTitle, formatPageTitle } from '@/navigation/pageTitle'
 import useJavSelection from '@/features/jav/hooks/useJavSelection'
-import useSimilarIncludeLocal from '@/features/jav/hooks/useSimilarIncludeLocal'
 import DirectoryScanStatus from '@/features/directories/components/DirectoryScanStatus'
 import SideTabs from '@/app/layout/SideTabs'
 import TopBar from '@/app/layout/TopBar'
@@ -90,6 +89,8 @@ export default function App() {
     javFavoriteRatingMin,
     javFavoriteRatingMax,
     javFavoriteGroupId,
+    javIncludeLocal,
+    setJavIncludeLocal,
     javItems,
     loadJavTags,
     idolProfileFilters,
@@ -137,6 +138,8 @@ export default function App() {
       javFavoriteRatingMin: s.javFavoriteRatingMin,
       javFavoriteRatingMax: s.javFavoriteRatingMax,
       javFavoriteGroupId: s.javFavoriteGroupId,
+      javIncludeLocal: s.javIncludeLocal,
+      setJavIncludeLocal: s.setJavIncludeLocal,
       javItems: s.javItems,
       loadJavTags: s.loadJavTags,
       idolProfileFilters: s.idolProfileFilters,
@@ -549,7 +552,9 @@ export default function App() {
     onTagClick: handleJavTagClick,
   }
 
-  const [similarIncludeLocal, setSimilarIncludeLocal] = useSimilarIncludeLocal()
+  // 「含本地」由 store 持有：列表查询与推荐面板读同一个值，切换后列表会自动重新加载。
+  const similarIncludeLocal = javIncludeLocal !== false
+  const setSimilarIncludeLocal = setJavIncludeLocal
   if (migration)
     return (
       <main className="page-main p-6" aria-busy={!migration.error}>
