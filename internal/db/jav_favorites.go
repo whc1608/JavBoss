@@ -151,6 +151,20 @@ func normalizeJavFavoriteEntityType(entityType string) (string, error) {
 	}
 }
 
+// favoriteVisibilitySQL returns the extra condition a jav favorite row must
+// satisfy to appear in a group's count or item list.
+//
+// 收藏记的是作品本身，不是本地文件。推荐里点开再收藏的作品往往只有元数据，
+// 它没有 video_location 记录——无条件要求本地文件会让这类收藏凭空消失。
+// 只有在调用方按目录筛选时，才需要落到一条可用（未删除、已启用、在所选目录里）
+// 的本地文件上；此时无本地文件的作品本来也不属于任何目录。
+func favoriteVisibilitySQL(directoryIDs []int64) string {
+	if len(directoryIDs) == 0 {
+		return ""
+	}
+	return " AND vl.id IS NOT NULL AND d.id IS NOT NULL AND " + activeDirectoryWhereSQL("d") + directoryFilterSQL("vl", directoryIDs)
+}
+
 func (store *Store) buildFavoriteCountQuery(ctx context.Context, entityType string) *gorm.DB {
 	return store.conn.WithContext(ctx).
 		Table("jav_favorite_map").
@@ -224,8 +238,10 @@ func (store *Store) ListJavFavoriteGroups(ctx context.Context, entityType string
 			Joins("LEFT JOIN jav_idol ji ON ji.id = jfm.entity_id").
 			Joins("LEFT JOIN (?) solo_idols ON solo_idols.jav_idol_id = jfm.entity_id", store.buildVisibleSoloIdolCoverQuery(ctx, directoryIDs))
 	case JavFavoriteEntityJav:
+		// 收藏的是作品本身，不要求它有本地文件。推荐里打开的作品通常只有元数据，
+		// 强制内连接会让它们收藏后凭空消失。只有按目录筛选时才落到本地文件上。
 		query = query.
-			Select("jfg.id, jfg.entity_type, jfg.name, jfg.sort_order, COUNT(DISTINCT CASE WHEN j.id IS NOT NULL AND vl.id IS NOT NULL AND d.id IS NOT NULL AND "+activeDirectoryWhereSQL("d")+directoryFilterSQL("vl", directoryIDs)+" THEN j.id END) AS count").
+			Select("jfg.id, jfg.entity_type, jfg.name, jfg.sort_order, COUNT(DISTINCT CASE WHEN j.id IS NOT NULL"+favoriteVisibilitySQL(directoryIDs)+" THEN j.id END) AS count").
 			Joins("LEFT JOIN jav_favorite_map jfm ON jfm.jav_favorite_group_id = jfg.id AND jfm.entity_type = ?", entityType).
 			Joins("LEFT JOIN jav j ON j.id = jfm.entity_id").
 			Joins("LEFT JOIN video_location vl ON vl.jav_id = j.id").
@@ -520,14 +536,21 @@ func (store *Store) ListJavFavoriteGroupItems(ctx context.Context, entityType st
 
 	switch entityType {
 	case JavFavoriteEntityJav:
+		// LEFT JOIN 而非 INNER JOIN：收藏记录属于作品本身，元数据作品（推荐里
+		// 打开后收藏的那种）没有本地文件也必须出现在列表里。目录筛选时由
+		// favoriteVisibilitySQL 追加本地文件条件。
 		query = query.
 			Select("'jav' AS entity_type, j.id, j.code, j.title, j.zh_title, j.code || ' ' || COALESCE(j.title, '') AS name").
 			Joins("JOIN jav j ON j.id = jfm.entity_id").
-			Joins("JOIN video_location vl ON vl.jav_id = j.id").
-			Joins("JOIN directory d ON d.id = vl.directory_id").
-			Where(activeDirectoryWhereSQL("d")).
+			Joins("LEFT JOIN video_location vl ON vl.jav_id = j.id").
+			Joins("LEFT JOIN directory d ON d.id = vl.directory_id").
 			Group("jfm.sort_order, j.id, j.code, j.title, j.zh_title")
-		query = applyDirectoryFilter(query, "vl", directoryIDs)
+		// 同一作品可能有多条本地文件记录，GROUP BY 已按作品去重。
+		// 只在给定目录时收窄；未筛选时不看本地文件。
+		if len(directoryIDs) > 0 {
+			query = query.Where("vl.id IS NOT NULL AND d.id IS NOT NULL AND " + activeDirectoryWhereSQL("d"))
+			query = applyDirectoryFilter(query, "vl", directoryIDs)
+		}
 	case JavFavoriteEntityIdol:
 		query = query.
 			Select("'idol' AS entity_type, ji.id, ji.name, ji.roman_name, ji.chinese_name, COUNT(DISTINCT j.id) AS work_count, COALESCE(NULLIF(cover_jav.code, ''), solo_idols.cover_code) AS sample_code").

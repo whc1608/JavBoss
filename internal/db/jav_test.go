@@ -998,7 +998,9 @@ func TestListJavFavoriteGroupsCountsOnlyVisibleItems(t *testing.T) {
 		return items
 	}
 
-	assertFavoriteGroupCount(JavFavoriteEntityJav, 1)
+	// 作品收藏按作品本身计数：FAV-002 没有本地文件，但它被收藏了就该出现。
+	// 女优/片商/系列仍按本地可见作品计数（下方断言保持 1），它们没有独立收藏语义。
+	assertFavoriteGroupCount(JavFavoriteEntityJav, 2)
 	idolItems := assertFavoriteGroupCount(JavFavoriteEntityIdol, 1)
 	if idolItems[0].RomanName != "Visible Roman" || idolItems[0].ChineseName != "可见女优" {
 		t.Fatalf("ListJavFavoriteGroupItems(%s) names = roman %q chinese %q", JavFavoriteEntityIdol, idolItems[0].RomanName, idolItems[0].ChineseName)

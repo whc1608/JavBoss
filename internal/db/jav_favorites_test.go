@@ -181,3 +181,75 @@ func TestJavFavoriteItemsIncludeChineseTitle(t *testing.T) {
 		t.Fatalf("favorite items: %+v", items)
 	}
 }
+
+// Recommendation rows only carry metadata: opening one and starring it used to
+// record a membership that no list could ever show, because the query demanded a
+// local file. Favorites belong to the work, not to a file on disk.
+func TestJavFavoriteItemsIncludeWorksWithoutLocalFiles(t *testing.T) {
+	deps := newTestDependencies()
+	gdb := openTestDB(deps, t)
+	ctx := context.Background()
+
+	remote := models.Jav{Code: "REMOTE-001", Title: "Metadata only"}
+	local := models.Jav{Code: "LOCAL-001", Title: "Has a file"}
+	group := models.JavFavoriteGroup{Name: "Mixed", EntityType: JavFavoriteEntityJav}
+	for _, record := range []any{&remote, &local, &group} {
+		if err := gdb.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	directory := models.Directory{Path: t.TempDir()}
+	video := models.Video{Fingerprint: "favorite-local-file"}
+	if err := gdb.Create(&directory).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&video).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := gdb.Create(&models.VideoLocation{
+		VideoID: video.ID, DirectoryID: directory.ID,
+		RelativePath: "local.mp4", Filename: "local.mp4", JavID: &local.ID,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := deps.store.AddJavsToFavoriteGroups(ctx, []int64{remote.ID, local.ID}, []int64{group.ID}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, err := deps.store.ListJavFavoriteGroupItems(ctx, JavFavoriteEntityJav, group.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(items))
+	for _, item := range items {
+		got[item.Code] = true
+	}
+	if !got["REMOTE-001"] || !got["LOCAL-001"] {
+		t.Fatalf("unscoped favorite items = %+v, want both works", items)
+	}
+
+	groups, err := deps.store.ListJavFavoriteGroups(ctx, JavFavoriteEntityJav, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 1 || groups[0].Count != 2 {
+		t.Fatalf("unscoped favorite count = %+v, want 2", groups)
+	}
+
+	// Filtering by directory keeps the metadata-only work out: it belongs to no
+	// directory, and listing it under a specific folder would be misleading.
+	scoped, err := deps.store.ListJavFavoriteGroupItems(ctx, JavFavoriteEntityJav, group.ID, []int64{directory.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scoped) != 1 || scoped[0].Code != "LOCAL-001" {
+		t.Fatalf("directory-scoped favorite items = %+v, want only LOCAL-001", scoped)
+	}
+	scopedGroups, err := deps.store.ListJavFavoriteGroups(ctx, JavFavoriteEntityJav, []int64{directory.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scopedGroups) != 1 || scopedGroups[0].Count != 1 {
+		t.Fatalf("directory-scoped favorite count = %+v, want 1", scopedGroups)
+	}
+}
