@@ -20,6 +20,25 @@ export function DurationIcon({ compact = false }) {
   )
 }
 
+export function RatingIcon({ compact = false }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      aria-hidden="true"
+      className={`shrink-0 ${compact ? 'h-3 w-3' : 'h-4 w-4'}`}
+    >
+      <path
+        d="M10 2.9l2.2 4.5 5 .7-3.6 3.5.9 4.9-4.5-2.3-4.5 2.3.9-4.9L2.8 8.1l5-.7z"
+        fill="#FBBF24"
+        stroke="#D97706"
+        strokeWidth="0.9"
+        strokeLinejoin="round"
+      />
+      <path d="M10 5.4v6.2" fill="none" stroke="#7C3AED" strokeWidth="1.2" strokeLinecap="round" />
+    </svg>
+  )
+}
+
 export function ReleaseIcon({ compact = false }) {
   return (
     <svg

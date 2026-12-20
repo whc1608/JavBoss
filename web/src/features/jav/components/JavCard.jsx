@@ -29,7 +29,7 @@ import StarBorderRoundedIcon from '@mui/icons-material/StarBorderRounded'
 import SearchIcon from '@mui/icons-material/Search'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
 import OpenInNewIcon from '@mui/icons-material/OpenInNew'
-import { ReleaseIcon, DurationIcon } from '@/features/jav/components/JavMetadataIcons'
+import { ReleaseIcon, DurationIcon, RatingIcon } from '@/features/jav/components/JavMetadataIcons'
 import VideocamOutlinedIcon from '@mui/icons-material/VideocamOutlined'
 import SmartDisplayOutlinedIcon from '@mui/icons-material/SmartDisplayOutlined'
 import CollectionsBookmarkOutlinedIcon from '@mui/icons-material/CollectionsBookmarkOutlined'
@@ -359,6 +359,9 @@ function JavCard(props) {
   const compactDurationText = item?.duration_min ? `${item.duration_min} min` : '—'
   const showStudio = !hideStudio && Boolean(studioText)
   const showSeries = !hideSeries && Boolean(seriesText)
+  // 卡片上的 JL 评分直接取库里的值；为 0 表示没有抓到或该作品无评分。
+  const jlRating = Number(item?.jl_rating) > 0 ? Number(item.jl_rating) : 0
+  const hasJlRating = jlRating > 0
   const studioMetadata = showStudio ? (
     <span
       className={`flex min-w-0 items-center overflow-hidden ${portrait && showSeries ? 'max-w-[50%] flex-none' : 'flex-1'} ${portrait ? 'gap-0.5' : 'gap-1'}`}
@@ -781,6 +784,25 @@ function JavCard(props) {
                   {portrait ? compactDurationText : fullDurationText}
                 </span>
               </span>
+              {/* JavLibrary 评分：10 分制，抓不到的作品不显示，避免出现一排「—」。 */}
+              {hasJlRating ? (
+                <span
+                  className={`inline-flex shrink-0 items-center ${portrait ? 'gap-px' : 'gap-1'} font-medium text-amber-600 dark:text-amber-400`}
+                >
+                  <Tooltip
+                    title={zh(
+                      `JavLibrary 评分 ${jlRating.toFixed(1)} / 10`,
+                      `JavLibrary rating ${jlRating.toFixed(1)} / 10`
+                    )}
+                    arrow
+                  >
+                    <span className="inline-flex">
+                      <RatingIcon compact={portrait} />
+                    </span>
+                  </Tooltip>
+                  <span>{jlRating.toFixed(1)}</span>
+                </span>
+              ) : null}
               {!portrait ? studioMetadata : null}
             </div>
             <WatchTimeIcons

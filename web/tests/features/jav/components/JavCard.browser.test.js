@@ -908,3 +908,26 @@ test(
     await waitFor(`getComputedStyle(${group}.lastElementChild).visibility === 'hidden'`)
   }
 )
+
+test(
+  'JAV card shows the JavLibrary rating on the metadata row and hides it when absent',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    await waitFor('document.querySelector(".jav-card")')
+
+    // 有评分时按一位小数显示（9.15 会进位成 9.2）；无评分时整块不渲染。
+    await evaluate(`window.testStore.setState(state => ({
+      javItems: state.javItems.map(item => ({...item, jl_rating: 9.15})),
+    }))`)
+    await waitFor(`document.querySelector('.jav-card').textContent.includes('9.2')`)
+
+    await evaluate(`window.testStore.setState(state => ({
+      javItems: state.javItems.map(item => ({...item, jl_rating: 0})),
+    }))`)
+    await waitFor(`!document.querySelector('.jav-card').textContent.includes('9.2')`)
+  }
+)
