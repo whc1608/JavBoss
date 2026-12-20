@@ -26,10 +26,12 @@ test(
       return [style.backgroundColor, style.color];
     })()`
     await waitFor(tag('Custom Tag'))
-    // Exact color mapping is covered by javCardPresentation.test.js; here we
-    // only verify the setting flows through to the rendered DOM.
     assert.deepEqual(await evaluate(colors('Scraped Tag')), [
       'rgb(249, 115, 22)',
+      'rgb(255, 255, 255)',
+    ])
+    assert.deepEqual(await evaluate(colors('Custom Tag')), [
+      'rgb(16, 185, 129)',
       'rgb(255, 255, 255)',
     ])
     const actressColors = await evaluate(colors('Test Actress'))
@@ -57,13 +59,18 @@ test(
       }
       await save()
       await waitFor(`window.testStore.getState().config.jav_high_saturation_tags === ${enabled}`)
-      await waitFor(
-        `JSON.stringify(${colors('Scraped Tag')}) === '${JSON.stringify(
-          enabled
-            ? ['rgb(249, 115, 22)', 'rgb(255, 255, 255)']
-            : ['rgb(254, 215, 170)', 'rgb(194, 65, 12)']
-        )}'`
-      )
+      const expected = enabled
+        ? {
+            'Scraped Tag': ['rgb(249, 115, 22)', 'rgb(255, 255, 255)'],
+            'Custom Tag': ['rgb(16, 185, 129)', 'rgb(255, 255, 255)'],
+          }
+        : {
+            'Scraped Tag': ['rgb(254, 215, 170)', 'rgb(194, 65, 12)'],
+            'Custom Tag': ['rgb(167, 243, 208)', 'rgb(4, 120, 87)'],
+          }
+      for (const [name, value] of Object.entries(expected)) {
+        await waitFor(`JSON.stringify(${colors(name)}) === '${JSON.stringify(value)}'`)
+      }
       assert.deepEqual(await evaluate(colors('Test Actress')), actressColors)
       assert.equal(
         await evaluate(
@@ -500,22 +507,25 @@ test(
       false
     )
     const clipPaths = `[...${indicator}.querySelectorAll('svg:last-child')].map(icon => getComputedStyle(icon).clipPath)`
-    // The full watch-ms → clipPath matrix is covered by watchTimeIcons.test.js;
-    // one representative value confirms the DOM is wired to the shared helper.
-    await evaluate(`window.testStore.setState(state => ({
-      javItems: state.javItems.map(item => ({...item, watched_ms: 2700000}))
-    }))`)
-    const expectedClips = [0, 50, 100].map((right) => `inset(0px ${right}% 0px 0px)`)
-    await waitFor(
-      `${indicator} && JSON.stringify(${clipPaths}) === '${JSON.stringify(expectedClips)}'`
-    )
-    assert.deepEqual(await evaluate(clipPaths), expectedClips)
-    assert.equal(await evaluate(`${indicator}.children.length`), 3)
-    // A longer duration keeps the label test meaningful (hours + minutes).
-    await evaluate(`window.testStore.setState(state => ({
-      javItems: state.javItems.map(item => ({...item, watched_ms: 12600000}))
-    }))`)
-    await waitFor(`document.querySelector('.jav-card .watch-time-icons')`)
+    for (const [watchedMs, expected] of [
+      [900000, [50, 100, 100]],
+      [1800000, [0, 100, 100]],
+      [2700000, [0, 50, 100]],
+      [3600000, [0, 0, 100]],
+      [4500000, [0, 0, 50]],
+      [5400000, [0, 0, 0]],
+      [12600000, [0, 0, 0]],
+    ]) {
+      await evaluate(`window.testStore.setState(state => ({
+        javItems: state.javItems.map(item => ({...item, watched_ms: ${watchedMs}}))
+      }))`)
+      const expectedClips = expected.map((right) => `inset(0px ${right}% 0px 0px)`)
+      await waitFor(
+        `${indicator} && JSON.stringify(${clipPaths}) === '${JSON.stringify(expectedClips)}'`
+      )
+      assert.deepEqual(await evaluate(clipPaths), expectedClips)
+      assert.equal(await evaluate(`${indicator}.children.length`), 3)
+    }
     assert.ok(
       await evaluate(
         `[...${indicator}.querySelectorAll('svg')].every(icon => getComputedStyle(icon).opacity === '1')`
@@ -686,6 +696,160 @@ test(
       await pressKey('Escape', 'Escape', 27)
       await waitFor(`!${dialog} && document.activeElement === ${button}`)
     }
+  }
+)
+
+test(
+  'Ctrl-click toggles JAV covers including the play target and shows the selection shortcut',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t)
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    const cover = "document.querySelector('.jav-card .card-hover-scope')"
+    const menu = 'document.querySelector(\'button[aria-label="Selection menu"]\')'
+    const hint = "document.querySelector('.filter-topbar__actions kbd')"
+    const checked = `${cover}.querySelector('[role=checkbox]').getAttribute('aria-checked')`
+    await waitFor(cover)
+    const clickCover = async (fraction, modifiers) => {
+      const point = await evaluate(`(() => {
+        const rect = ${cover}.getBoundingClientRect()
+        return { x: rect.left + rect.width * ${fraction}, y: rect.top + rect.height / 2 }
+      })()`)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await command('Input.dispatchMouseEvent', {
+          type,
+          ...point,
+          modifiers,
+          button: 'left',
+          clickCount: 1,
+        })
+      }
+    }
+    assert.equal(await evaluate(`Boolean(${hint})`), false)
+    await clickCover(0.2, 2)
+    await waitFor(
+      `${checked} === 'true' && ${menu}?.textContent.includes('1 selected') && ${hint}?.checkVisibility()`
+    )
+    assert.equal(await evaluate(`Boolean(document.querySelector('[role=dialog]'))`), false)
+    await clickCover(0.5, 2)
+    await waitFor(`${checked} === 'false' && !${hint} && !${menu}`)
+    await clickCover(0.2, 0)
+    await waitFor(`document.querySelector('[aria-labelledby="jav-detail-title-1"]')`)
+  }
+)
+
+test(
+  'paging skips unchanged JAV cards while the next page is loading',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    const card = 'document.querySelector(".jav-card")'
+    const next = `document.querySelector('.jav-pagination-toolbar [aria-label="Next page"]')`
+    await waitFor(card)
+    // Count reads of a display field to detect renders even when React reuses the DOM.
+    await evaluate(`{
+      const original = window.fetch
+      window.fetch = async (input, init) => {
+        const url = new URL(input, location.origin)
+        if (url.pathname !== '/jav' || url.searchParams.get('offset') !== '24') return original(input, init)
+        await new Promise(resolve => {window.releasePage = resolve})
+        return Response.json({items:[{id:25, code:'ABC-025',title:'Second page',videos:[],idols:[],tags:[]}],total:25})
+      }
+      window.durationReads = 0
+      window.testStore.setState(state => ({
+        javTotal:25,
+        javItems:state.javItems.map(item=>({...item,get duration_min(){window.durationReads++;return 121}}))
+      }))
+    }`)
+    await waitFor(`window.durationReads > 0 && ${next}.getAttribute('aria-disabled') === 'false'`)
+    await evaluate(`window.durationReads = 0; ${next}.click()`)
+    await waitFor('window.releasePage')
+    assert.equal(await evaluate('window.durationReads'), 0)
+    await evaluate('window.releasePage()')
+    await waitFor(`${card}?.textContent.includes('ABC-025')`)
+    const checkbox = `${card}.querySelector('[role="checkbox"]')`
+    assert.equal(await evaluate(`${checkbox}.title`), 'Select')
+    await evaluate(`${checkbox}.click()`)
+    await waitFor(`${checkbox}.getAttribute('aria-checked') === 'true'`)
+    assert.equal(await evaluate(`${checkbox}.title`), 'Deselect')
+    const point = await evaluate(`(() => {
+      const icon = ${card}.querySelector('[aria-label="Duration"]')
+      icon.scrollIntoView({ block: 'center' })
+      const rect = icon.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })()`)
+    await command('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point })
+    await waitFor(`document.querySelector('[role="tooltip"]')?.textContent === 'Duration'`)
+  }
+)
+
+test(
+  'card links update on pin and unpin without reloading and match ordinary navigation',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t, {
+      cacheDir: 'node_modules/.vite-jav-card-test',
+    })
+    await command('Page.navigate', {
+      url: `${origin}/tests/fixtures/app.html?view=jav&search=Test&favorite_group_id=4`,
+    })
+    await waitFor('document.querySelector(".jav-card")')
+    await evaluate(`window.testStore.getState().patchJavItem({
+      id:1, studio:{id:72,name:'Studio'}, series:{id:81,name:'Series'},
+      idols:[{id:44,name:'Idol'}], tags:[{id:7,name:'Tag',provider:1}]
+    })`)
+    const keys = ['studio_id', 'series_id', 'idol_ids', 'tag_ids']
+    const link = (key) => `document.querySelector('.jav-card a[href*="${key}="]')`
+    const studio = link('studio_id')
+    await waitFor(link('tag_ids'))
+    const requests = "window.requests.filter(r=>r.url.startsWith('/jav?')).length"
+    const initialRequests = await evaluate(requests)
+    for (const [index, search] of [null, 'Test', null, 'Test'].entries()) {
+      if (index > 0) {
+        await evaluate("window.testStore.getState().toggleFilterPin('jav-search')")
+      }
+      await waitFor(
+        `new URL(${studio}.href).searchParams.get('search') === ${JSON.stringify(search)}`
+      )
+      for (const key of keys) {
+        const params = new URL(await evaluate(`${link(key)}.href`)).searchParams
+        assert.equal(params.get('search'), search, key)
+        assert.equal(params.get('favorite_group_id'), '4', key)
+        assert.equal(params.has('reset_filters'), false, key)
+      }
+    }
+    assert.equal(await evaluate(requests), initialRequests)
+    const href = await evaluate(`${studio}.href`)
+    const point = await evaluate(`(() => {
+      const anchor = ${studio}
+      anchor.scrollIntoView({ block: 'center' })
+      const rect = anchor.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })()`)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await command('Input.dispatchMouseEvent', {
+        type,
+        ...point,
+        modifiers: process.platform === 'darwin' ? 4 : 2,
+        button: 'left',
+        clickCount: 1,
+      })
+    }
+    let newTab
+    for (let attempt = 0; attempt < 100; attempt++) {
+      const { result } = await command('Target.getTargets')
+      newTab = result.targetInfos.find((target) => target.type === 'page' && target.url === href)
+      if (newTab) break
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    assert.ok(newTab, 'modified click should open the rendered URL in a new tab')
+    await command('Target.closeTarget', { targetId: newTab.targetId })
+    assert.equal(await evaluate('new URL(location.href).searchParams.has("studio_id")'), false)
+    await evaluate(`${studio}.click()`)
+    await waitFor(`location.href === ${JSON.stringify(href)}`)
   }
 )
 

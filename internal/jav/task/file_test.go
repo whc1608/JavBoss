@@ -178,8 +178,8 @@ func TestRecheckAutomaticLinks(test *testing.T) {
 		filename, status, step string
 		want                   int64
 	}{
-		{"DEF-002 ABC-001-CD1.mp4", "pending", "existing_link", old.ID},
-		{"DEF-002.mp4", "pending", "replace_link", replacement.ID},
+		{"DEF-002 ABC-001-CD1.mp4", "pending_cover", "existing_link", old.ID},
+		{"DEF-002.mp4", "pending_cover", "replace_link", replacement.ID},
 		{"收藏.mp4", "unmatched", "clear_link", 0},
 		{"XYZ-900.mp4", "unmatched", "clear_link", 0},
 		{"XYZ-901.mp4", "canceled", "metadata", old.ID},
@@ -273,5 +273,135 @@ func TestRecheckAutomaticLinks(test *testing.T) {
 	}
 	if err := store.ClearScanLocationLink(test.Context(), snapshot); err == nil {
 		test.Fatal("stale unlink accepted")
+	}
+}
+
+func TestDirectoryTakesOverStandaloneScrape(test *testing.T) {
+	conn := openTaskDB(test)
+	store := db.NewStore(conn)
+	prev := db.SetDefault(store)
+	defer db.SetDefault(prev)
+	ctx := test.Context()
+	check := func(err error) {
+		test.Helper()
+		if err != nil {
+			test.Fatal(err)
+		}
+	}
+	dir := models.Directory{Path: test.TempDir()}
+	video := models.Video{Fingerprint: "takeover", JavScrapeOverride: models.JavScrapeOverrideSkip}
+	check(conn.Create(&dir).Error)
+	check(conn.Create(&video).Error)
+	loc, err := store.UpsertVideoLocation(ctx, video.ID, dir.ID, "test.mp4", time.Now())
+	check(err)
+	walk, err := Start(ctx, dir.ID, "manual", nil)
+	check(err)
+	defer walk.Finish(nil)
+
+	claim := func() (models.JavScrapeFileTask, error) {
+		return store.ClaimVideoScrape(ctx, video.ID, loc.ID, scanID())
+	}
+	standalone, err := claim()
+	check(err)
+	single, err := Start(ctx, 0, "retry", nil)
+	check(err)
+	defer single.Finish(nil)
+
+	// Pause the standalone worker inside its stage while the older directory
+	// batch reaches this file. Its deferred save must not overwrite the result.
+	err = single.runLink(&standalone, func(active context.Context, file *models.JavScrapeFileTask) error {
+		check(store.SaveFileTask(file))
+		if _, err := claim(); !errors.Is(err, db.ErrScrapeBusy) {
+			test.Fatalf("retry while running: %v", err)
+		}
+		queued, err := walk.Queue(loc.ID, video.ID)
+		check(err)
+		if queued.ID != file.ID || queued.ScanID >= file.ScanID {
+			test.Fatalf("expected older directory batch to reuse task %d", file.ID)
+		}
+		if _, err := claim(); !errors.Is(err, db.ErrScrapeBusy) {
+			test.Fatalf("retry while queued: %v", err)
+		}
+		if active.Err() == nil {
+			test.Fatal("standalone worker was not canceled on enqueue")
+		}
+		check(walk.Run(queued))
+		return active.Err()
+	})
+	if !errors.Is(err, context.Canceled) {
+		test.Fatalf("standalone result: %v", err)
+	}
+	var stored models.JavScrapeFileTask
+	check(conn.First(&stored, standalone.ID).Error)
+	if stored.ScanID != walk.ID() || stored.Status != "skipped" || stored.Finished == 0 {
+		test.Fatalf("directory result: %+v", stored)
+	}
+	retry, err := claim()
+	check(err)
+	check(single.runLink(&retry, func(current context.Context, file *models.JavScrapeFileTask) error {
+		// A delayed stage with the larger standalone ID must not steal execution.
+		if err := single.Link(&standalone); !errors.Is(err, context.Canceled) || current.Err() != nil {
+			test.Fatalf("stale stage: %v, retry: %v", err, current.Err())
+		}
+		file.Status = "success"
+		return nil
+	}))
+}
+
+func TestIdentifyStepPersistsCandidateGroups(t *testing.T) {
+	store := taskDB(t)
+	dir, err := store.CreateDirectory(t.Context(), t.TempDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scrape.SetCache(&noMatchCache{})
+	defer scrape.SetCache(nil)
+	batch := newBatch(t)
+	for _, test := range []struct {
+		filename                         string
+		codes, censored, uncensored, fc2 []string
+	}{
+		{"FUN2048.mp4", []string{"FUN-2048", "FUN2048"}, []string{"FUN-2048"}, []string{"FUN2048", "FUN-2048"}, nil},
+		{"FC2PPV0012345.mp4", []string{"FC2-PPV-0012345"}, nil, nil, []string{"FC2-PPV-0012345"}},
+	} {
+		t.Run(test.filename, func(t *testing.T) {
+			video := models.Video{Fingerprint: test.filename}
+			if err := store.CreateVideo(t.Context(), &video); err != nil {
+				t.Fatal(err)
+			}
+			loc, err := store.UpsertVideoLocation(t.Context(), video.ID, dir.ID, test.filename, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := batch.Queue(loc.ID, video.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := batch.Link(row); !errors.Is(err, errUnmatched) {
+				t.Fatalf("expected a cache miss, got %v", err)
+			}
+			detail, err := store.ScrapeDetail(t.Context(), row.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(detail.Steps) < 2 || detail.Steps[1].Name != "identify" {
+				t.Fatalf("missing identification step: %+v", detail.Steps)
+			}
+			data, err := json.Marshal(detail.Steps[1].Data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				Codes  []string            `json:"codes"`
+				Groups map[string][]string `json:"codes_by_group"`
+			}
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(result.Codes, test.codes) || !slices.Equal(result.Groups["censored"], test.censored) ||
+				!slices.Equal(result.Groups["uncensored"], test.uncensored) || !slices.Equal(result.Groups["fc2"], test.fc2) {
+				t.Fatalf("unexpected identification data: %s", data)
+			}
+		})
 	}
 }

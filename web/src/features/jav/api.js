@@ -12,6 +12,16 @@ export async function resolveJavByCode(payload) {
   return res.json()
 }
 
+export async function updateJavMetadataBatch(ids, changes) {
+  const res = await fetchLibraryMutation('/jav/items', {
+    method: 'PATCH',
+    headers: jsonHeaders,
+    body: JSON.stringify({ ...changes, ids }),
+  })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
 export function translateJavTitles(ids, options) {
   return translateTexts('/jav/title-translation/items', ids, options)
 }
@@ -151,6 +161,16 @@ export const javIdolResolveInFlight = new Map()
 
 const javSampleImagesResolveInFlight = new Map()
 
+export async function startVideoScrape(videoId, locationId) {
+  const res = await apiFetch(`/videos/${videoId}/scrape`, {
+    method: 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify({ location_id: locationId }),
+  })
+  if (!res.ok) throw await apiError(res)
+  return res.json()
+}
+
 export async function updateVideoJavScrapeSettings(videoId, { mode = 'auto', code = '' } = {}) {
   const res = await fetchLibraryMutation(`/videos/${videoId}/jav-scrape`, {
     method: 'PATCH',
@@ -163,8 +183,9 @@ export async function updateVideoJavScrapeSettings(videoId, { mode = 'auto', cod
   return res.json()
 }
 
-export async function fetchVideoJavScrapePossibleCodes(videoId) {
-  const res = await apiFetch(`/videos/${videoId}/jav-scrape/possible-codes`)
+export async function fetchVideoJavScrapePossibleCodes(videoId, locationId) {
+  const query = locationId ? `?location_id=${locationId}` : ''
+  const res = await apiFetch(`/videos/${videoId}/jav-scrape/possible-codes${query}`)
   if (!res.ok) {
     throw await apiError(res)
   }
@@ -335,7 +356,7 @@ export function javFilterParams({
   if (idolIds.length) params.set('idol_ids', idolIds.join(','))
   if (tagIds.length) params.set('tag_ids', tagIds.join(','))
   if (studioId !== null && studioId !== undefined) params.set('studio_id', String(studioId))
-  if (seriesId) params.set('series_id', String(seriesId))
+  if (seriesId != null) params.set('series_id', String(seriesId))
   if (prefix) params.set('prefix', prefix)
   if (movieType) params.set('movie_type', movieType)
   if (actorCounts.length) params.set('actor_counts', actorCounts.join(','))
@@ -602,11 +623,15 @@ export async function replaceJavTagsForItems(javIds, tagIds) {
   }
 }
 
-export async function addJavTagToJavs(tagId, javIds) {
+export function addJavTagToJavs(tagId, javIds) {
+  return addJavTagsToJavs([tagId], javIds)
+}
+
+export async function addJavTagsToJavs(tagIds, javIds) {
   const res = await apiFetch('/jav/tags/add', {
     method: 'POST',
     headers: jsonHeaders,
-    body: JSON.stringify({ tag_id: tagId, jav_ids: javIds }),
+    body: JSON.stringify({ tag_ids: tagIds, jav_ids: javIds }),
   })
   if (!res.ok) {
     throw await apiError(res)
@@ -911,7 +936,13 @@ export async function resolveJavIdols(ids = []) {
         throw await apiError(res)
       }
       const data = await res.json()
-      return Array.isArray(data?.items) ? data.items : []
+      // The label endpoint serializes a summary, but only queries names and aliases.
+      // Other fields contain zero values that must never replace a profile.
+      return (Array.isArray(data?.items) ? data.items : []).map(({ id, name, aliases }) => ({
+        id,
+        name,
+        aliases: aliases ?? [],
+      }))
     })
     .finally(() => {
       javIdolResolveInFlight.delete(key)
@@ -930,11 +961,14 @@ export async function translateJavSeriesName(id, { name, thinking } = {}) {
   return res.json()
 }
 
-export async function updateJavSeriesTranslation(id, { name, zh_name }) {
+export async function updateJavSeriesTranslation(
+  id,
+  { original_name, original_zh_name, name, zh_name }
+) {
   const res = await apiFetch(`/jav/series/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: jsonHeaders,
-    body: JSON.stringify({ name, zh_name }),
+    body: JSON.stringify({ original_name, original_zh_name, name, zh_name }),
   })
   if (!res.ok) throw await apiError(res)
   return res.json()

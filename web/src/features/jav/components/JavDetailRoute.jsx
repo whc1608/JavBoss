@@ -1,14 +1,13 @@
 import { preferChineseTitle } from '@/features/jav/titleTranslation'
 import { needsDetailRefresh } from '@/features/jav/javDetailRefresh'
 import useJavFavoriteCount from '@/features/favorites/hooks/useJavFavoriteCount'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { fetchJavItem } from '@/features/jav/api'
+import { useEffect, useMemo } from 'react'
+import { useMediaDetail } from '@/query/useMediaDetail'
 import AppModal from '@/shared/ui/AppModal'
 import JavDetail from '@/features/jav/components/JavDetail'
 import useJavPreviews from '@/features/jav/hooks/useJavPreviews'
 import useJavPresentation from '@/features/jav/hooks/useJavPresentation'
 import { useStore } from '@/store'
-import { getErrorMessage } from '@/utils/errors'
 import { zh } from '@/utils/i18n'
 import useDocumentTitle from '@/shared/hooks/useDocumentTitle'
 import { buildJavDetailPageTitle } from '@/navigation/pageTitle'
@@ -23,17 +22,8 @@ export default function JavDetailRoute({
   onClose,
   ...actions
 }) {
-  const [item, setItem] = useState(initialItem)
-  const [error, setError] = useState('')
+  const { item, loading, error } = useMediaDetail('jav', itemId, initialItem)
   const deletedVideoIds = useStore((state) => state.javVideoDeletions[itemId])
-  const listedItem = useStore((state) =>
-    state.javItems?.find((entry) => Number(entry.id) === itemId)
-  )
-  const updateItem = useCallback((updated) => {
-    if (!updated?.id) return
-    setItem(updated)
-  }, [])
-
   const favoriteCount = useJavFavoriteCount('jav', item)
   const detailItem = useMemo(
     () =>
@@ -48,14 +38,13 @@ export default function JavDetailRoute({
         : null,
     [item, favoriteCount, deletedVideoIds]
   )
-  const detailItems = useMemo(() => [detailItem], [detailItem])
-  const { displayItems, ...presentation } = useJavPresentation(detailItems)
+  const presentation = useJavPresentation()
   const translateTitle = useStore((state) => preferChineseTitle(state.config))
-  useDocumentTitle(buildJavDetailPageTitle(displayItems[0], translateTitle), { priority: 10 })
+  useDocumentTitle(buildJavDetailPageTitle(detailItem, translateTitle), { priority: 10 })
   const previews = useJavPreviews()
   useEffect(() => {
-    if (detailItem) onLoaded(detailItem)
-  }, [detailItem, onLoaded])
+    if (detailItem && !loading) onLoaded(detailItem)
+  }, [detailItem, loading, onLoaded])
 
   useEffect(() => {
     if (!detailItem?.code) return
@@ -65,29 +54,11 @@ export default function JavDetailRoute({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailItem?.id, detailItem?.code])
 
-  useEffect(() => {
-    if (listedItem) updateItem(listedItem)
-  }, [listedItem, updateItem])
+  const details = useStore((state) => state.details)
 
-  useEffect(() => {
-    // Always refresh once: a background scrape may have replaced the cover file,
-    // and the returned cover version must reach the image URL.
-    let cancelled = false
-    fetchJavItem(itemId)
-      .then((loaded) => {
-        if (!cancelled) updateItem(loaded)
-      })
-      .catch((err) => {
-        if (!cancelled && !initialItem) setError(getErrorMessage(err))
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [initialItem, itemId, updateItem])
-
-  // Recommendation rows create a minimal record and open instantly; the
-  // server scrapes in the background. Poll until metadata arrives so the
-  // modal fills itself in without a manual reload.
+  // 推荐项只带最简记录就打开，服务端在后台刮削。轮询到元数据到达，
+  // 让弹窗自己填满，省掉手动刷新。details.load 会把结果写回实体，
+  // useMediaDetail 的 useMediaItem 订阅随即重新渲染。
   const shouldRefresh = needsDetailRefresh(item)
   useEffect(() => {
     if (!shouldRefresh) return undefined
@@ -99,13 +70,10 @@ export default function JavDetailRoute({
         return
       }
       attempts += 1
-      fetchJavItem(itemId)
+      details
+        .load('jav', { id: itemId }, { force: true })
         .then((loaded) => {
-          if (cancelled) return
-          // A background scrape may have replaced the cover file. Bump the
-          // version so the modal re-fetches the image instead of showing the
-          // cached recommendation thumbnail.
-          updateItem({ ...loaded, cover_version: Date.now() })
+          if (cancelled || !loaded) return
           if (!needsDetailRefresh(loaded)) clearInterval(timer)
         })
         .catch(() => {})
@@ -114,7 +82,7 @@ export default function JavDetailRoute({
       cancelled = true
       clearInterval(timer)
     }
-  }, [shouldRefresh, itemId, updateItem])
+  }, [shouldRefresh, itemId, details])
 
   if (!item)
     return (
@@ -133,16 +101,13 @@ export default function JavDetailRoute({
   return (
     <JavDetail
       {...actions}
-      item={displayItems[0]}
+      item={detailItem}
       {...presentation}
       {...previews}
-      onIdolPreviewUpdated={previews.handleIdolPreviewUpdated}
-      onSeriesPreviewUpdated={previews.handleSeriesPreviewUpdated}
       detailView={{
         onClose,
         scrollTop: initialState.scrollTop,
         onScrollChange: (scrollTop) => onStateChange({ scrollTop }),
-        onItemUpdated: updateItem,
       }}
     />
   )

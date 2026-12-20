@@ -1,8 +1,11 @@
+import { useEventCallback } from '@mui/material/utils'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore, videoSelectionKey } from '@/store'
 import { useState, useEffect, useCallback } from 'react'
 import useApplicationData from '@/query/useApplicationData'
 import useLibraryRoute from '@/navigation/useLibraryRoute'
+import { activeListName } from '@/query/listActions'
+import useActiveList from '@/query/useActiveList'
 import useListDisplay from '@/query/useListDisplay'
 import useWebHotkeys from '@/navigation/useWebHotkeys'
 import useLibraryFilters from '@/navigation/useLibraryFilters'
@@ -18,6 +21,7 @@ import useDocumentTitle from '@/shared/hooks/useDocumentTitle'
 import { buildLibraryPageTitle, formatPageTitle } from '@/navigation/pageTitle'
 import useJavSelection from '@/features/jav/hooks/useJavSelection'
 import useSimilarIncludeLocal from '@/features/jav/hooks/useSimilarIncludeLocal'
+import DirectoryScanStatus from '@/features/directories/components/DirectoryScanStatus'
 import SideTabs from '@/app/layout/SideTabs'
 import TopBar from '@/app/layout/TopBar'
 import {
@@ -37,16 +41,18 @@ import { configFlag } from '@/utils/config'
 import VideoScreenshotsModal from '@/features/video/components/VideoScreenshotsModal'
 import PlayerModal from '@/features/playback/components/PlayerModal'
 import OnlineVerificationModal from '@/features/playback/components/OnlineVerificationModal'
-import VideoScrapeSettingsModal from '@/features/video/components/VideoScrapeSettingsModal'
+import VideoScrapeModal from '@/features/video/components/VideoScrapeModal'
 import DisplaySettings from '@/features/settings/components/DisplaySettings'
 import JavVideoPickerModal from '@/features/jav/components/JavVideoPickerModal'
 import { buildVideoFullPath } from '@/utils/display'
 import JavFavoriteModal from '@/features/favorites/components/JavFavoriteModal'
 import JavFavoriteManageModal from '@/features/favorites/components/JavFavoriteManageModal'
 import { zh } from '@/utils/i18n'
+import JavSelectionMetadataModal from '@/features/jav/components/JavSelectionMetadataModal'
 import JavSelectionOpsModal from '@/features/jav/components/JavSelectionOpsModal'
 import JavSelectionFavoritesModal from '@/features/favorites/components/JavSelectionFavoritesModal'
 import JavSelectionTagsModal from '@/features/tags/components/JavSelectionTagsModal'
+import SelectionScrapeModal from '@/features/video/components/SelectionScrapeModal'
 import SelectionOpsModal from '@/features/video/components/SelectionOpsModal'
 import SelectionTagsModal from '@/features/tags/components/SelectionTagsModal'
 import SelectionJavTagsModal from '@/features/tags/components/SelectionJavTagsModal'
@@ -62,7 +68,6 @@ export default function App() {
     config,
     selectionPageAvailable,
     selectionAllAvailable,
-    selectionLoading,
     tags,
     selectedVideoIds,
     loadTags,
@@ -110,7 +115,6 @@ export default function App() {
               ? s.videos.length
               : s.total
         ) > 0,
-      selectionLoading: s.viewMode === 'jav' ? s.javLoading : s.loading,
       tags: s.tags,
       selectedVideoIds: s.selectedVideoIds,
       loadTags: s.loadTags,
@@ -149,6 +153,11 @@ export default function App() {
 
   const [displaySettingsTab, setDisplaySettingsTab] = useState(null)
   const [globalSettingsOpen, setGlobalSettingsOpen] = useState(false)
+  const [initialSettingsSection, setInitialSettingsSection] = useState('')
+  const openSettings = (section = '') => {
+    setInitialSettingsSection(section)
+    setGlobalSettingsOpen(true)
+  }
   const [downloadOpen, setDownloadOpen] = useState(false)
   const [javTagModalOpen, setJavTagModalOpen] = useState(false)
 
@@ -157,10 +166,11 @@ export default function App() {
   const [searchInput, setSearchInput] = useState('')
   const [javSearchInput, setJavSearchInput] = useState('')
 
-  const { configLoaded, directoryStateKey } = useApplicationData()
+  const { configLoaded, directoryStateKey } = useApplicationData(globalSettingsOpen)
 
   const {
     hydrated,
+    currentRoute,
     migration,
     retryMigration,
     javDetailId,
@@ -189,12 +199,26 @@ export default function App() {
     switchLibraryTab,
     buildVideoUrl,
     buildJavUrl,
+    buildJavListUrl,
+    buildRelatedJavUrl,
+    buildResetJavUrl,
   } = useLibraryRoute({ configLoaded })
-  const { waterfallModes, forceReloadVideos, forceReloadJavByTab, setWaterfallMode } =
-    useListDisplay({ configLoaded, hydrated })
+  useEffect(() => {
+    setJavQueryEditorOpen(false)
+  }, [currentRoute])
+
+  const { forceReload, setWaterfallMode } = useListDisplay({
+    configLoaded,
+    hydrated,
+  })
 
   const isJavMode = viewMode === 'jav'
-  useWebHotkeys({ isJavMode, waterfallModes, setJavQueryEditorOpen })
+  const listName = activeListName({ viewMode, javTab })
+  const list = useActiveList(
+    listName,
+    hydrated && configLoaded && !migration && !(isJavMode && javTab === 'download')
+  )
+  useWebHotkeys({ isJavMode, list, setJavQueryEditorOpen })
 
   useEffect(() => {
     if (javTab !== 'download') return
@@ -263,7 +287,6 @@ export default function App() {
     handleSaveScrapeSettings,
     handleFetchScrapePossibleCodes,
     handleManualScrape,
-    handleLinkExistingJav,
   } = useVideoOperations({ showCenterToast, showToast })
 
   const {
@@ -313,15 +336,18 @@ export default function App() {
     handleJavOpenScreenshots,
     handleSelectJavVideo,
     handleSelectVideoLocation,
-    handleVideoCoverChanged,
     javVideoPickerTitle,
     javVideoPickerEmptyText,
   } = usePlayback({ showCenterToast, showToast })
   const {
     selectionOpsOpen,
     setSelectionOpsOpen,
+    selectionScrapeOpen,
+    setSelectionScrapeOpen,
+    handleSaveSelectionScrape,
     selectionTagsOpen,
     setSelectionTagsOpen,
+    selectionTagSaving,
     selectionTagAction,
     setSelectionTagAction,
     selectionTagChoices,
@@ -373,6 +399,12 @@ export default function App() {
     }
   }, [])
 
+  const handleCreateJavTag = async (name) => {
+    const tag = await createJavTag(name)
+    await loadJavTags({ force: true })
+    return tag
+  }
+
   const handleOpenTagModal = useCallback(() => {
     loadTags()
     setTagModalApplyMode('replace')
@@ -411,7 +443,11 @@ export default function App() {
     activeFavoriteGroupsLoading,
     activeFavoriteGroupsError,
     activeSelectedFavoriteGroupId,
-  } = useFavoriteGroups({ isJavMode, saveScrollBeforeUrlStateChange, setJavSearchInput })
+  } = useFavoriteGroups({
+    isJavMode,
+    saveScrollBeforeUrlStateChange,
+    setJavSearchInput,
+  })
 
   useDocumentTitle(
     buildLibraryPageTitle({
@@ -430,12 +466,11 @@ export default function App() {
   )
 
   const { activeError, showDirectorySetupHint } = useContentRestoration({
-    isJavMode,
+    list,
     hydrated,
     configLoaded,
     pendingScrollRestoreRef,
     schedulePendingScrollRestore,
-    waterfallModes,
   })
 
   const openDisplaySettings = useCallback(
@@ -458,9 +493,8 @@ export default function App() {
     setGlobalSettingsOpen,
     isJavMode,
     setJavSearchInput,
-    forceReloadJavByTab,
+    forceReload,
     setSearchInput,
-    forceReloadVideos,
     saveScrollBeforeUrlStateChange,
     applyJavTagFilter,
     switchLibraryTab,
@@ -484,18 +518,18 @@ export default function App() {
   const resetStudioDetailFilters =
     isJavMode && ['idol', 'studio', 'series'].includes(javTab) && !javDetailId
 
+  const navigateToStudioDetail = useEventCallback(openStudioDetail)
+  const navigateToJavDetail = useEventCallback(openJavDetail)
   const javCardActions = {
+    buildJavUrl: buildRelatedJavUrl,
     onPlay: handleJavPlay,
     onPlayOnline: handleJavOnlinePlay,
     onPlayTrailer: handleJavTrailerPlay,
     onPrefetchTrailer: prefetchJavTrailer,
     onOpenFile: handleJavOpenFile,
-    alternatePlayerLabel,
-    onRevealFile: handleJavRevealFile,
+    openFileLabel: alternatePlayerLabel,
     onOpenScreenshots: handleJavOpenScreenshots,
     onManageVideoPlay: handleOpenPlayer,
-    onManageVideoPlayAtTime: playVideoFromTime,
-    onManageVideoCoverChanged: handleVideoCoverChanged,
     onManageVideoOpenFile: handleOpenAlternatePlayer,
     onManageVideoRevealFile: handleRevealVideoFile,
     onManageVideoOpenTagPicker: openTagEditor,
@@ -506,9 +540,9 @@ export default function App() {
     onManageVideoTagClick: handleVideoTagClick,
     onIdolClick: handleJavIdolClick,
     onOpenFavorites: handleOpenIdolFavoriteModal,
-    onOpenJavFavorites: (item) => handleOpenFavoriteModal('jav', item),
-    onOpenStudioFavorites: (studio) => handleOpenFavoriteModal('studio', studio),
-    onOpenSeriesFavorites: (series) => handleOpenFavoriteModal('series', series),
+    onOpenJavFavorites: useEventCallback((item) => handleOpenFavoriteModal('jav', item)),
+    onOpenStudioFavorites: useEventCallback((item) => handleOpenFavoriteModal('studio', item)),
+    onOpenSeriesFavorites: useEventCallback((item) => handleOpenFavoriteModal('series', item)),
     onStudioClick: handleSelectStudio,
     onSeriesClick: handleSelectSeries,
     onPrefixClick: handleSelectJavPrefix,
@@ -544,24 +578,10 @@ export default function App() {
       <SideTabs
         activeTab={isJavMode ? javTab : 'video'}
         buildJavPrefixUrl={(item) =>
-          buildJavUrl({
-            page: 1,
-            tab: 'list',
-            reset: true,
-            search: '',
-            idolIds: [],
-            tagIds: [],
+          buildResetJavUrl({
             studioId: item?.include_studio_filter ? item?.studio_id || 0 : null,
             studioName: item?.include_studio_filter ? item?.studio_name || '' : '',
-            seriesId: null,
             prefix: item?.prefix || '',
-            soloOnly: false,
-            actorCounts: [],
-            movieType: '',
-            favoriteRatingEnabled: false,
-            favoriteGroupId: null,
-            random: false,
-            tempSort: '',
           })
         }
         canGoBack={browserNavigation.canGoBack}
@@ -570,7 +590,7 @@ export default function App() {
         onBrowserBack={handleBrowserBack}
         onBrowserForward={handleBrowserForward}
         onOpenDownload={() => setDownloadOpen(true)}
-        onOpenGlobalSettings={() => setGlobalSettingsOpen(true)}
+        onOpenGlobalSettings={() => openSettings()}
         onOpenDisplaySettings={openDisplaySettings}
         onOpenJavTagModal={handleOpenJavTagModal}
         onJavPrefixClick={(prefix) => handleSelectJavPrefix(prefix, { reset: true })}
@@ -680,7 +700,7 @@ export default function App() {
         selectionPageAvailable={selectionPageAvailable}
         selectionAllAvailable={selectionAllAvailable}
         selectionBusy={
-          selectionLoading ||
+          list.loading ||
           (isJavMode
             ? javSelection.busy
             : videoBulkActionBusy || selectionPlaying || selectionDeleting)
@@ -701,8 +721,8 @@ export default function App() {
       />
 
       <main className={`page-main w-full pt-0 ${isJavMode && javTab === 'list' ? 'pb-0' : 'pb-6'}`}>
-        <StudioDetailNavigationContext.Provider value={openStudioDetail}>
-          <JavDetailNavigationContext.Provider value={openJavDetail}>
+        <StudioDetailNavigationContext.Provider value={navigateToStudioDetail}>
+          <JavDetailNavigationContext.Provider value={navigateToJavDetail}>
             {activeError && (
               <div
                 role="alert"
@@ -714,25 +734,19 @@ export default function App() {
 
             {isJavMode ? (
               <JavRoute
-                hydrated={hydrated}
-                configLoaded={configLoaded}
+                list={list}
                 buildJavUrl={buildJavUrl}
-                handleSelectStudio={handleSelectStudio}
+                buildJavListUrl={buildJavListUrl}
+                buildResetJavUrl={buildResetJavUrl}
                 handleSelectIdol={handleSelectIdol}
-                handleOpenIdolFavoriteModal={handleOpenIdolFavoriteModal}
-                waterfallModes={waterfallModes}
-                setWaterfallMode={setWaterfallMode}
-                handleSelectSeries={handleSelectSeries}
-                handleSelectJavPrefix={handleSelectJavPrefix}
-                handleOpenFavoriteModal={handleOpenFavoriteModal}
+                onWaterfallModeChange={(enabled) => setWaterfallMode(listName, enabled)}
                 javSelection={javSelection}
                 bulkPlaybackEnabled={bulkPlaybackEnabled}
                 javCardActions={javCardActions}
               />
             ) : (
               <VideoRoute
-                hydrated={hydrated}
-                configLoaded={configLoaded}
+                list={list}
                 buildVideoUrl={buildVideoUrl}
                 handlePlayVideoPage={handlePlayVideoPage}
                 handlePlayAllVideos={handlePlayAllVideos}
@@ -752,20 +766,19 @@ export default function App() {
                 handleRenameVideo={handleRenameVideo}
                 handleDeleteVideo={handleDeleteVideo}
                 handleVideoTagClick={handleVideoTagClick}
-                waterfallModes={waterfallModes}
-                setWaterfallMode={setWaterfallMode}
+                onWaterfallModeChange={(enabled) => setWaterfallMode(listName, enabled)}
               />
             )}
           </JavDetailNavigationContext.Provider>
         </StudioDetailNavigationContext.Provider>
       </main>
       {configLoaded && hydrated && javDetailId ? (
-        <StudioDetailNavigationContext.Provider value={openStudioDetail}>
+        <StudioDetailNavigationContext.Provider value={navigateToStudioDetail}>
           <JavDetailRoute
             key={javDetailId}
             {...javCardActions}
-            openFileLabel={alternatePlayerLabel}
-            buildJavUrl={buildJavUrl}
+            onRevealFile={handleJavRevealFile}
+            onManageVideoPlayAtTime={playVideoFromTime}
             itemId={javDetailId}
             initialItem={javDetailItem}
             onLoaded={cacheJavDetail}
@@ -802,11 +815,13 @@ export default function App() {
           }
           onSelectPrefix={(prefix) =>
             navigateFromStudioDetail(() =>
-              handleSelectJavPrefix(prefix, { reset: resetStudioDetailFilters })
+              handleSelectJavPrefix(prefix, {
+                reset: resetStudioDetailFilters,
+              })
             )
           }
           onOpenSeriesFavorites={(series) => handleOpenFavoriteModal('series', series)}
-          buildJavUrl={(options) => buildJavUrl({ ...options, reset: resetStudioDetailFilters })}
+          buildJavUrl={resetStudioDetailFilters ? buildResetJavUrl : buildRelatedJavUrl}
         />
       ) : null}
 
@@ -847,7 +862,6 @@ export default function App() {
         allowSetCover={screenshotsAllowSetCover}
         onClose={() => setScreenshotsVideo(null)}
         onPlayAtTime={playVideoFromTime}
-        onCoverChanged={handleVideoCoverChanged}
       />
 
       <PlayerModal
@@ -876,7 +890,7 @@ export default function App() {
         onClose={closeOnlineVerification}
       />
 
-      <VideoScrapeSettingsModal
+      <VideoScrapeModal
         open={Boolean(scrapeSettingsVideo)}
         video={scrapeSettingsVideo}
         saving={scrapeSettingsSaving}
@@ -886,7 +900,6 @@ export default function App() {
         onSave={handleSaveScrapeSettings}
         onFetchPossibleCodes={handleFetchScrapePossibleCodes}
         onManualScrape={handleManualScrape}
-        onLinkExistingJav={handleLinkExistingJav}
       />
 
       {displaySettingsTab && (
@@ -986,9 +999,20 @@ export default function App() {
         playing={javSelection.playing}
         onRemoveSelected={javSelection.remove}
         onPlaySelected={javSelection.playSelected}
+        onOpenMetadata={javSelection.openMetadata}
         onOpenTags={javSelection.openTags}
         onOpenFavorites={javSelection.openFavorites}
       />
+
+      {javSelection.metadataOpen && (
+        <JavSelectionMetadataModal
+          selectedCount={javSelection.count}
+          saving={javSelection.metadataSaving}
+          error={javSelection.metadataError}
+          onClose={javSelection.closeMetadata}
+          onConfirm={javSelection.applyMetadata}
+        />
+      )}
 
       <JavSelectionFavoritesModal
         open={javSelection.favoritesOpen}
@@ -1012,6 +1036,7 @@ export default function App() {
         tags={displayJavTagOptions.filter(isUserJavTag)}
         selectedIds={javSelection.tagChoices}
         onToggleChoice={javSelection.toggleTag}
+        onCreateTag={handleCreateJavTag}
         onClose={javSelection.closeTags}
         onConfirm={javSelection.applyTags}
         saving={javSelection.saving}
@@ -1045,16 +1070,27 @@ export default function App() {
           setSelectionTagChoices([])
           setSelectionTagsOpen(true)
         }}
+        onOpenScrape={() => setSelectionScrapeOpen(true)}
         onDeleteSelected={handleDeleteSelection}
       />
+
+      {selectionScrapeOpen && selectedCount > 0 && (
+        <SelectionScrapeModal
+          items={selectedList}
+          onClose={() => setSelectionScrapeOpen(false)}
+          onSave={handleSaveSelectionScrape}
+        />
+      )}
 
       <SelectionTagsModal
         open={selectionTagsOpen}
         onClose={handleSelectionTagsClose}
         tags={tags}
         action={selectionTagAction}
+        saving={selectionTagSaving}
         selectedChoices={selectionTagChoices}
         onToggleChoice={handleSelectionTagChoiceToggle}
+        onCreateTag={createTag}
         onConfirm={handleApplySelectionTags}
         confirmDisabled={!selectionTagChoices.length || selectedVideoIds.size === 0}
       />
@@ -1065,11 +1101,7 @@ export default function App() {
         tags={displayJavTagOptions.filter((tag) => isUserJavTag(tag))}
         selectedIds={selectionJavTagChoices}
         onToggleChoice={handleSelectionJavTagChoiceToggle}
-        onCreateTag={async (name) => {
-          const tag = await createJavTag(name)
-          await loadJavTags({ force: true })
-          return tag
-        }}
+        onCreateTag={handleCreateJavTag}
         onClose={handleSelectionJavTagsClose}
         onConfirm={handleApplySelectionJavTags}
         saving={selectionJavTagSaving}
@@ -1097,7 +1129,9 @@ export default function App() {
         displayJavTagOptions={displayJavTagOptions}
         applyJavTagFilter={(ids) => applyJavTagFilter(ids, { reset: true })}
       />
+      <DirectoryScanStatus onManage={() => openSettings('directories')} />
       <GlobalSettings
+        initialSection={initialSettingsSection}
         onToast={showToast}
         open={globalSettingsOpen}
         onClose={() => setGlobalSettingsOpen(false)}

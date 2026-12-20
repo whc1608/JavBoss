@@ -26,14 +26,11 @@ import (
 
 type metadataLookup func(ctx context.Context, code string) (isUncensored *bool, releaseUnix int64, err error)
 
-// queue coordinates background cover downloads.
-type queue struct {
-	tasks          chan string
+// downloader shares in-flight downloads across scrape tasks.
+type downloader struct {
 	coverDir       string
-	workers        int
 	lookupMetadata metadataLookup
 	mu             sync.Mutex
-	scheduled      map[string]struct{}
 	downloads      map[string]*download
 }
 
@@ -57,91 +54,15 @@ var errCoverNotFound = errors.New("cover not found")
 var lookupJavByCode = scrape.LookupJavByCode
 var lookupJavByCodeAndDate = scrape.LookupJavByCodeAndDate
 
-func newQueue(coverDir string, lookupMetadata metadataLookup) *queue {
+func newDownloader(coverDir string, lookupMetadata metadataLookup) *downloader {
 	coverDir = strings.TrimSpace(coverDir)
 	if coverDir == "" {
 		return nil
 	}
-	return &queue{
-		tasks:          make(chan string, 5000), // larger buffer to reduce producer blocking
+	return &downloader{
 		coverDir:       coverDir,
-		workers:        8,
 		lookupMetadata: lookupMetadata,
-		scheduled:      make(map[string]struct{}),
 	}
-}
-
-// Start launches the worker; safe to call with nil queue.
-func (m *queue) Start(ctx context.Context) {
-	if m == nil {
-		return
-	}
-	if m.workers <= 0 {
-		m.workers = 1
-	}
-	for i := 0; i < m.workers; i++ {
-		go m.worker(ctx)
-	}
-}
-
-// Enqueue schedules a cover download; blocks when queue is full.
-func (m *queue) Enqueue(code string) {
-	if m == nil {
-		return
-	}
-	code = normalizeCode(code)
-	if code == "" {
-		return
-	}
-	if m.tasks == nil {
-		return
-	}
-
-	m.mu.Lock()
-	if m.scheduled == nil {
-		m.scheduled = make(map[string]struct{})
-	}
-	if _, ok := m.scheduled[code]; ok {
-		m.mu.Unlock()
-		return
-	}
-	m.scheduled[code] = struct{}{}
-	m.mu.Unlock()
-
-	m.tasks <- code
-}
-
-func (m *queue) worker(ctx context.Context) {
-	if m == nil {
-		return
-	}
-	_ = os.MkdirAll(m.coverDir, 0o755)
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case code := <-m.tasks:
-			func() {
-				defer m.clearScheduled(code)
-				if err := m.handleTask(ctx, code); err != nil {
-					logging.Error("jav cover: code=%s err=%v", code, err)
-				}
-			}()
-		}
-	}
-}
-
-func (m *queue) clearScheduled(code string) {
-	if m == nil {
-		return
-	}
-	code = normalizeCode(code)
-	if code == "" {
-		return
-	}
-	m.mu.Lock()
-	delete(m.scheduled, code)
-	m.mu.Unlock()
 }
 
 type download struct {
@@ -154,7 +75,7 @@ type download struct {
 // the providers.
 // 本地新增：上游只用文件大小判断封面是否合格，历史上存下的窄封面不会自愈，
 // 这里在启动后台补扫一遍。
-func (m *queue) refreshLowQualityCovers(ctx context.Context) {
+func (m *downloader) refreshLowQualityCovers(ctx context.Context) {
 	if m == nil {
 		return
 	}
@@ -181,97 +102,91 @@ func (m *queue) refreshLowQualityCovers(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		m.Enqueue(strings.TrimSuffix(entry.Name(), ext))
+		if err := m.ensure(ctx, strings.TrimSuffix(entry.Name(), ext)); err != nil {
+			logging.Info("jav cover: refresh narrow cover %s: %v", entry.Name(), err)
+		}
 	}
 }
 
-// Ensure waits for an existing download, including covers requested by the API.
+// Ensure downloads a missing cover or waits for an in-flight download for the same code.
 func Ensure(ctx context.Context, code string) error {
-	q := active.Load()
-	if q == nil {
+	manager := active.Load()
+	if manager == nil {
 		return nil
 	}
-	err := q.ensure(ctx, code)
+	err := manager.ensure(ctx, code)
 	if errors.Is(err, errCoverNotFound) {
 		return scrape.ErrNotFound
 	}
 	return err
 }
 
-func (m *queue) handleTask(ctx context.Context, code string) error {
-	err := m.ensure(ctx, code)
-	if errors.Is(err, errCoverNotFound) {
-		return nil
-	}
-	return err
-}
-
-func (m *queue) ensure(ctx context.Context, code string) error {
+func (manager *downloader) ensure(ctx context.Context, code string) error {
 	code = normalizeCode(code)
-	m.mu.Lock()
-	if m.downloads == nil {
-		m.downloads = make(map[string]*download)
+	manager.mu.Lock()
+	if manager.downloads == nil {
+		manager.downloads = make(map[string]*download)
 	}
-	if d := m.downloads[code]; d != nil {
-		m.mu.Unlock()
+	if d := manager.downloads[code]; d != nil {
+		manager.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-d.done:
 			if errors.Is(d.err, context.Canceled) && ctx.Err() == nil {
-				return m.ensure(ctx, code)
+				return manager.ensure(ctx, code)
 			}
 			return d.err
 		}
 	}
 	d := &download{done: make(chan struct{})}
-	m.downloads[code] = d
-	m.mu.Unlock()
-	d.err = m.fetch(ctx, code)
-	m.mu.Lock()
-	delete(m.downloads, code)
+	manager.downloads[code] = d
+	manager.mu.Unlock()
+	d.err = manager.fetch(ctx, code)
+	manager.mu.Lock()
+	delete(manager.downloads, code)
 	close(d.done)
-	m.mu.Unlock()
+	manager.mu.Unlock()
 	return d.err
 }
 
-func (m *queue) fetch(ctx context.Context, code string) error {
+func (manager *downloader) fetch(ctx context.Context, code string) error {
 	code = normalizeCode(code)
 	if code == "" {
 		return errors.New("empty code")
 	}
-	if exists(m.coverDir, code) {
+	if exists(manager.coverDir, code) {
 		return nil
 	}
 
 	var uncensored *bool
 	var releaseUnix int64
-	if m.lookupMetadata != nil {
+	if manager.lookupMetadata != nil {
 		var err error
-		uncensored, releaseUnix, err = m.lookupMetadata(ctx, code)
+		uncensored, releaseUnix, err = manager.lookupMetadata(ctx, code)
 		if err != nil {
 			return fmt.Errorf("lookup cover metadata: %w", err)
 		}
 	}
-	return downloadCoverFromProviders(ctx, m.coverDir, code, uncensored, releaseUnix)
+	// FC2 只规范化查询番号，封面文件仍使用影片原有的番号。
+	if fc2, ok := util.NormalizeFC2Code(code); ok {
+		return downloadCoverFromProviders(ctx, manager.coverDir, code, fc2, scrape.FC2Providers(), releaseUnix)
+	}
+	return downloadCoverFromProviders(ctx, manager.coverDir, code, code, coverProviders(uncensored), releaseUnix)
 }
 
-func coverLookup(code string, uncensored *bool) (string, []scrape.Provider) {
-	if fc2, ok := util.NormalizeFC2Code(code); ok {
-		return fc2, scrape.FC2Providers()
-	}
+func coverProviders(uncensored *bool) []scrape.Provider {
 	switch {
 	case uncensored == nil:
-		return code, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox, scrape.ProviderJavMenu}
+		return []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox, scrape.ProviderJavMenu}
 	case *uncensored:
-		return code, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox}
+		return []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderAvsox}
 	default:
-		return code, []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDatabase, scrape.ProviderThePornDB, scrape.ProviderJavMenu}
+		return []scrape.Provider{scrape.ProviderJavBus, scrape.ProviderJavDatabase, scrape.ProviderThePornDB, scrape.ProviderJavMenu}
 	}
 }
 
-func downloadCoverFromProviders(ctx context.Context, coverDir, code string, uncensored *bool, releaseUnix int64) error {
-	lookupCode, providers := coverLookup(code, uncensored)
+func downloadCoverFromProviders(ctx context.Context, coverDir, code, lookupCode string, providers []scrape.Provider, releaseUnix int64) error {
 	var lastErr error
 	for _, provider := range providers {
 		if err := ctx.Err(); err != nil {

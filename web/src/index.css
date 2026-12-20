@@ -1,5 +1,6 @@
 @import './app/theme/theme.css';
 @import './shared/ui/formFields.css';
+@import './features/jav/components/javPicker.css';
 
 @tailwind base;
 @tailwind components;
@@ -1056,6 +1057,7 @@ body.has-page-scroll .sticky-pagination {
 }
 
 .topbar-selection-action.MuiButton-root {
+  text-transform: none;
   min-width: 0 !important;
   min-height: 0 !important;
   padding: 2px 8px !important;

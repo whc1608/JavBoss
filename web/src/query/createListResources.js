@@ -1,3 +1,5 @@
+import { videoSelectionKey } from '@/state/model'
+import { entityBatch } from '@/state/entities/library'
 import { createListResource } from '@/query/createListResource'
 import {
   videoQuery,
@@ -15,11 +17,14 @@ export function createListResources({ get, set }) {
   const definitions = {
     video: {
       query: videoQuery,
+      keyOf: videoSelectionKey,
+      batchLimit: (remaining) => Math.min(500, remaining),
       fetcher: fetchVideos,
       random: (state) => state.randomMode,
       hasNextField: 'hasNext',
       fields: {
         page: 'page',
+        pageSize: 'pageSize',
         items: 'videos',
         total: 'total',
         loading: 'loading',
@@ -43,9 +48,15 @@ export function createListResources({ get, set }) {
       createListResource({
         get,
         set,
+        indexRows: (items, started) => {
+          const batch = entityBatch(get().entities, started.entities)
+          for (const item of items) batch.ingest(name, item, true)
+          return { entities: batch.entities }
+        },
         errorMessage: getErrorMessage,
         fields: {
           page: `${name}Page`,
+          pageSize: `${name}PageSize`,
           items: `${name}Items`,
           total: `${name}Total`,
           loading: `${name}Loading`,

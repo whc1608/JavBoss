@@ -16,6 +16,7 @@ import (
 )
 
 func scrapeRoutes(r gin.IRoutes) {
+	r.POST("/videos/:id/scrape", scrapeVideo)
 	r.GET("/jav/scrape/events", scrapeEvents)
 	r.GET("/jav/scrape/tasks", scrapeTasks)
 	r.GET("/jav/scrape/videos/:id/tasks", func(c *gin.Context) {
@@ -27,7 +28,6 @@ func scrapeRoutes(r gin.IRoutes) {
 	r.GET("/jav/scrape/tasks/:id", scrapeDetail)
 	r.POST("/jav/scrape/tasks/:id/retry", retryScrape)
 	r.POST("/jav/scrape/scans/:id/cancel", cancelScrape)
-	r.POST("/jav/scrape/library", scrapeLibrary)
 }
 
 func scrapeResult(c *gin.Context, value any, err error) {
@@ -53,14 +53,11 @@ func scrapeID(c *gin.Context) int64 {
 }
 
 // GET tasks accepts directory_id (omit for all latest scans), status (including
-// pending_scrape and pending_enrichment), q (filename or code) and offset.
+// pending_scrape, pending_cover and pending_enrichment), q (filename or code) and offset.
 // Each page contains up to 50 files.
 func scrapeTasks(c *gin.Context) {
 	page, err := db.Default().ScrapePage(c.Request.Context(), int64(queryInt(c, "directory_id", 0)), c.Query("status"), c.Query("q"), max(0, queryInt(c, "offset", 0)))
-	scrapeResult(c, struct {
-		db.ScrapePage
-		Maintenance []task.Maintenance `json:"maintenance,omitempty"`
-	}{page, task.LibraryProgress()}, err)
+	scrapeResult(c, page, err)
 }
 
 func scrapeDetail(c *gin.Context) {
@@ -80,6 +77,31 @@ func cancelScrape(c *gin.Context) {
 	}
 }
 
+// POST /videos/:id/scrape accepts location_id and runs with the saved settings.
+func scrapeVideo(c *gin.Context) {
+	videoID := scrapeID(c)
+	if videoID == 0 {
+		return
+	}
+	var req struct {
+		LocationID int64 `json:"location_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.LocationID <= 0 {
+		respondLocalizedError(c, http.StatusBadRequest, "刮削参数无效", "Invalid scrape request")
+		return
+	}
+	id, err := task.ScrapeVideo(directory.Context(), videoID, req.LocationID)
+	if errors.Is(err, db.ErrScrapeBusy) {
+		respondLocalizedError(c, http.StatusConflict, "刮削任务正在执行", "A scrape is already running")
+		return
+	}
+	if err != nil {
+		scrapeResult(c, nil, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"id": id})
+}
+
 func retryScrape(c *gin.Context) {
 	id := scrapeID(c)
 	if id == 0 {
@@ -90,11 +112,6 @@ func retryScrape(c *gin.Context) {
 		c.Status(http.StatusConflict)
 		return
 	}
-	scrapeResult(c, gin.H{"id": id}, err)
-}
-
-func scrapeLibrary(c *gin.Context) {
-	id, err := task.Library(directory.Context())
 	scrapeResult(c, gin.H{"id": id}, err)
 }
 

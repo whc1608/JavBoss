@@ -66,6 +66,7 @@ test(
           return new Promise(resolve => { window.finishDelete = () => resolve(Response.json({status:'ok', video_ids:[7]})); });
         }
         const path = new URL(input, location.origin).pathname;
+        if (path === '/jav') return Promise.resolve(Response.json({items:[],total:0}));
         if (path === '/videos') return Promise.resolve(Response.json({items:[{id:8}], total:1}));
         if (['/jav/studios/options','/jav/series/options','/jav/idols/options'].includes(path)) return Promise.resolve(Response.json({items:[],total:0}));
         if (path === '/jav/tags') return Promise.resolve(Response.json([]));
@@ -229,10 +230,11 @@ for (const fromDetail of [false, true]) {
 }
 
 test(
-  'JAV series picker follows the series translation switch and searches both names',
+  'JAV editor replaces studio and series and supports searching both series names',
   { skip: browserUnavailable, timeout: 60000 },
   async (t) => {
     const { origin, command, evaluate, waitFor } = await openBrowser(t)
+    await command('Emulation.setFocusEmulationEnabled', { enabled: true })
     await command('Page.navigate', {
       url: `${origin}/tests/fixtures/javDetailNavigation.html?view=jav`,
     })
@@ -250,7 +252,8 @@ test(
           {id:4,name:'Untranslated series',zh_name:''},
           {id:5,name:'Rainy day',zh_name:'雨天系列'},
         ],total:3}));
-        if (['/jav/studios/options','/jav/idols/options'].includes(path)) return Promise.resolve(Response.json({items:[],total:0}));
+        if (path === '/jav/studios/options') return Promise.resolve(Response.json({items:[{id:6,name:'Other studio'}],total:1}));
+        if (path === '/jav/idols/options') return Promise.resolve(Response.json({items:[],total:0}));
         if (path === '/jav/tags') return Promise.resolve(Response.json([]));
         if (path === '/jav/items/1' && init.method === 'PUT') {
           window.savedPayload = JSON.parse(init.body);
@@ -263,13 +266,30 @@ test(
     const modal = `document.querySelector('[aria-label="Edit JAV info"]')`
     const picker = `${modal}.querySelectorAll('[aria-haspopup="listbox"]')[1]`
     await waitFor(`${modal} && ${picker}?.textContent.includes('当前系列') && !${picker}.disabled`)
+    const studio = `${modal}.querySelectorAll('[aria-haspopup="listbox"]')[0]`
+    const search = `${modal}.querySelector('input[placeholder="Search or enter a studio"]')`
+    await waitFor(`${studio}.textContent === 'ExistingTest studio'`)
+    await evaluate(`${studio}.click()`)
+    await waitFor(`document.activeElement === ${search}`)
+    await command('Input.insertText', { text: 'cancelled' })
+    await waitFor(`${search}.value === 'cancelled'`)
+    await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' })
+    await waitFor(
+      `!${search} && document.activeElement === ${studio} && ${studio}.textContent.includes('Test studio')`
+    )
+    await evaluate(`${studio}.click()`)
+    await waitFor(`document.activeElement === ${search} && ${search}.value === ''`)
+    await evaluate(
+      `[...${modal}.querySelectorAll('[role="option"]')].find(node => node.textContent === 'Other studio').click()`
+    )
+    await waitFor(`${studio}.textContent.includes('Other studio')`)
     await evaluate(`${picker}.click()`)
-    await waitFor(`document.querySelectorAll('[role="option"]').length === 3`)
+    await waitFor(`document.querySelectorAll('[role="option"]').length === 4`)
     assert.deepEqual(
       await evaluate(
         `[...document.querySelectorAll('[role="option"]')].map(node => node.textContent)`
       ),
-      ['当前系列', 'Untranslated series', '雨天系列']
+      ['No series', '当前系列', 'Untranslated series', '雨天系列']
     )
     await evaluate(`window.searchSeries = value => {
       const input = document.querySelector('input[placeholder="Search or enter a series"]');
@@ -312,6 +332,7 @@ test(
       `[...${modal}.querySelectorAll('button')].find(button => button.textContent === 'Save').click()`
     )
     await waitFor('window.savedPayload')
+    assert.equal(await evaluate('window.savedPayload.studio_id'), 6)
     assert.equal(await evaluate('window.savedPayload.series_id'), 5)
   }
 )
@@ -529,3 +550,88 @@ for (const matches of [true, false]) {
     }
   )
 }
+
+test(
+  'JAV add pickers stay open inside and dismiss on the blank part of their own row',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t)
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    const edit = `document.querySelector('.jav-card [aria-label="Edit JAV"]')`
+    await waitFor(edit)
+    await evaluate(`${edit}.click()`)
+    const modal = `document.querySelector('[aria-label="Edit JAV info"]')`
+    await waitFor(`${modal} && !${modal}.querySelector('[aria-haspopup="listbox"]').disabled`)
+    const clickAt = async (position) => {
+      const point = await evaluate(position)
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await command('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+      }
+    }
+    for (const name of ['idol', 'scraped tag', 'custom tag']) {
+      const add = `${modal}.querySelector('[aria-label="Add ${name}"]')`
+      await evaluate(`${add}.scrollIntoView({block:'center'})`)
+      await clickAt(`(() => {
+        const rect = ${add}.getBoundingClientRect()
+        return {x:rect.left+10,y:rect.top+10}
+      })()`)
+      const input = `${modal}.querySelector('input[placeholder^="Search or enter"]')`
+      await waitFor(`${input} && !${input}.disabled`)
+      await clickAt(`(() => {
+        const rect = ${input}.getBoundingClientRect()
+        return {x:rect.left+12,y:rect.top+8}
+      })()`)
+      assert.ok(await evaluate(`document.activeElement === ${input}`))
+      await clickAt(`(() => {
+        const rect = ${modal}.getBoundingClientRect()
+        return {x:rect.right-48,y:${add}.getBoundingClientRect().top+10}
+      })()`)
+      await waitFor(`!${input} && ${add}.getAttribute('aria-expanded') === 'false'`)
+    }
+  }
+)
+
+test(
+  'JAV editor reads option counts only for the open add picker',
+  { skip: browserUnavailable, timeout: 60000 },
+  async (t) => {
+    const { origin, command, evaluate, waitFor } = await openBrowser(t)
+    await command('Page.navigate', { url: `${origin}/tests/fixtures/app.html?view=jav` })
+    const edit = `document.querySelector('.jav-card [aria-label="Edit JAV"]')`
+    await waitFor(edit)
+    // A closed Popper has no DOM even when the parent eagerly builds every option.
+    await evaluate(`{
+      window.reads = new Set()
+      const original = window.fetch
+      window.fetch = async (input, init) => {
+        if (new URL(input, location.origin).pathname !== '/jav/idols/options') return original(input, init)
+        const response = Response.json({})
+        response.json = async () => ({total:1,items:[
+          {id:901,name:'Idol',get work_count(){window.reads.add('idol');return 1}}
+        ]})
+        return response
+      }
+      window.testStore.setState({
+        loadJavTags: async () => {},
+        javTagOptions: [
+          {id:902,provider:1,name:'Scraped',get count(){window.reads.add('scraped tag');return 1}},
+          {id:903,provider:3,name:'Custom',get count(){window.reads.add('custom tag');return 1}}
+        ]
+      })
+      ${edit}.click()
+    }`)
+    const modal = `document.querySelector('[aria-label="Edit JAV info"]')`
+    await waitFor(`${modal} && !${modal}.querySelector('[aria-haspopup="listbox"]').disabled`)
+    await evaluate(`${modal}.querySelector('textarea').focus(); window.reads.clear()`)
+    await command('Input.insertText', { text: 'edited' })
+    await waitFor(`${modal}.querySelector('textarea').value.includes('edited')`)
+    assert.deepEqual(await evaluate('[...window.reads]'), [])
+    for (const name of ['idol', 'scraped tag', 'custom tag']) {
+      await evaluate(
+        `window.reads.clear(); ${modal}.querySelector('[aria-label="Add ${name}"]').click()`
+      )
+      await waitFor(`window.reads.has('${name}')`)
+      assert.deepEqual(await evaluate('[...window.reads]'), [name])
+    }
+  }
+)

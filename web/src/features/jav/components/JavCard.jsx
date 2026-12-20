@@ -1,5 +1,5 @@
 import UncensoredBadge from '@/features/jav/components/UncensoredBadge'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Tooltip from '@/shared/ui/Tooltip'
 import CropRoundedIcon from '@mui/icons-material/CropRounded'
 import JavCoverCropModal from '@/features/jav/components/JavCoverCropModal'
@@ -55,7 +55,7 @@ function similarDayKey() {
 
 const similarBatchSize = 5
 
-export default function JavCard(props) {
+function JavCard(props) {
   const { portrait = false, highSaturationTags = true } = props
   const [coverCropEditorOpen, setCoverCropEditorOpen] = useState(false)
   const openJavDetail = useContext(JavDetailNavigationContext)
@@ -343,6 +343,15 @@ export default function JavCard(props) {
     handleOpenFile,
     handleOpenVideoManager,
   } = model
+  const selectable = onToggleSelect && Number(item?.id) > 0
+  const handleCoverClick = (event, action) => {
+    if (selectable && (event.ctrlKey || event.metaKey)) {
+      event.stopPropagation()
+      if (!selectionDisabled) onToggleSelect(item)
+      return
+    }
+    action(event)
+  }
   const videoCount = Array.isArray(item?.videos) ? item.videos.length : 0
   const metadataTextClassName = portrait ? 'text-[11px] leading-4 tracking-tight' : 'text-xs'
   const fullDurationText = durationText || zh('时长未知', 'Unknown duration')
@@ -406,15 +415,15 @@ export default function JavCard(props) {
           <button
             type="button"
             className="jav-card-cover-action card-modal-trigger absolute inset-0 z-[1] cursor-pointer"
-            onClick={handleOpenDetail}
+            onClick={(event) => handleCoverClick(event, handleOpenDetail)}
             aria-label={zh(`查看 ${code || 'JAV'} 详情`, `View ${code || 'JAV'} details`)}
           />
           <div className="jav-card-cover-action card-hover-focus-visible pointer-events-none absolute inset-0 z-[2] flex items-center justify-center bg-black/0 text-white opacity-0 transition-opacity group-hover:opacity-100">
             <button
-              onClick={handlePlay}
+              onClick={(event) => handleCoverClick(event, handlePlay)}
               disabled={!canPlay}
-              className={`card-modal-trigger pointer-events-auto rounded-full ${portrait ? 'p-2.5' : 'p-3'} ${
-                canPlay ? 'bg-black/60 hover:bg-black/80' : 'cursor-not-allowed bg-black/30'
+              className={`card-modal-trigger rounded-full ${portrait ? 'p-2.5' : 'p-3'} ${
+                canPlay ? 'pointer-events-auto bg-black/60 hover:bg-black/80' : 'bg-black/30'
               }`}
               aria-label={zh('播放', 'Play')}
               title={zh('播放', 'Play')}
@@ -520,38 +529,33 @@ export default function JavCard(props) {
                 ) : null}
               </span>
             </Tooltip>
-            {onToggleSelect && Number(item?.id) > 0 ? (
-              <Tooltip
-                title={checked ? zh('取消选择', 'Deselect') : zh('选择', 'Select')}
-                placement="top"
-                arrow
+            {selectable ? (
+              <button
+                type="button"
+                title={checked ? zh('取消选中', 'Deselect') : zh('选中', 'Select')}
+                role="checkbox"
+                aria-checked={checked}
+                aria-label={zh(`选择 ${code || item.title}`, `Select ${code || item.title}`)}
+                disabled={selectionDisabled}
+                onKeyDown={(event) => {
+                  if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
+                }}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onToggleSelect(item)
+                }}
+                className={`jav-card-cover-action card-hover-focus-visible flex ${coverSmallButtonSizeClassName} shrink-0 items-center justify-center rounded-full bg-black/65 shadow-lg shadow-black/40 transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-60 [@media(hover:none)]:opacity-100 ${
+                  checked
+                    ? 'text-sky-300 opacity-100'
+                    : 'text-white opacity-0 group-hover:opacity-100'
+                }`}
               >
-                <button
-                  type="button"
-                  role="checkbox"
-                  aria-checked={checked}
-                  aria-label={zh(`选择 ${code || item.title}`, `Select ${code || item.title}`)}
-                  disabled={selectionDisabled}
-                  onKeyDown={(event) => {
-                    if (event.key === ' ' || event.key === 'Enter') event.stopPropagation()
-                  }}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    onToggleSelect(item)
-                  }}
-                  className={`jav-card-cover-action card-hover-focus-visible flex ${coverSmallButtonSizeClassName} shrink-0 items-center justify-center rounded-full bg-black/65 shadow-lg shadow-black/40 transition hover:bg-black/80 disabled:cursor-not-allowed disabled:opacity-60 [@media(hover:none)]:opacity-100 ${
-                    checked
-                      ? 'text-sky-300 opacity-100'
-                      : 'text-white opacity-0 group-hover:opacity-100'
-                  }`}
-                >
-                  {checked ? (
-                    <CheckBoxRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
-                  ) : (
-                    <CheckBoxOutlineBlankRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
-                  )}
-                </button>
-              </Tooltip>
+                {checked ? (
+                  <CheckBoxRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
+                ) : (
+                  <CheckBoxOutlineBlankRoundedIcon sx={{ fontSize: portrait ? 16 : 18 }} />
+                )}
+              </button>
             ) : null}
           </div>
           {externalLinks.length > 0 ? (
@@ -1290,3 +1294,5 @@ export default function JavCard(props) {
     </>
   )
 }
+
+export default memo(JavCard)

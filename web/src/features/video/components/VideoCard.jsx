@@ -1,7 +1,5 @@
-import AppModal from '@/shared/ui/AppModal'
-import ScrapeTasks from '@/features/jav/components/ScrapeTasks'
 import Tooltip from '@/shared/ui/Tooltip'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { Popover } from '@mui/material'
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline'
 import DriveFileRenameOutlineIcon from '@mui/icons-material/DriveFileRenameOutline'
@@ -21,14 +19,14 @@ import {
 } from '@/utils/display'
 import { zh } from '@/utils/i18n'
 import PhotoLibraryOutlinedIcon from '@mui/icons-material/PhotoLibraryOutlined'
-import { Checklist as ChecklistIcon, MovieEdit } from '@mui/icons-material'
+import { MovieEdit } from '@mui/icons-material'
 import WatchTimeIcons from '@/features/playback/components/WatchTimeIcons'
 import VideoThumbnail from '@/features/video/components/VideoThumbnail'
 
 const coverButtonClassName =
   'flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-black/70 text-white shadow-lg shadow-black/60 hover:bg-black/85 disabled:cursor-not-allowed disabled:opacity-40'
 
-export default function VideoCard({
+function VideoCard({
   video,
   checked,
   onToggle,
@@ -46,7 +44,6 @@ export default function VideoCard({
   onTagClick,
 }) {
   const useHostPaths = useStore((state) => hostPathsEnabled(state.config))
-  const [showTasks, setShowTasks] = useState(false)
   const [editAnchorEl, setEditAnchorEl] = useState(null)
   const displayName = getVideoDisplayName(video)
   const durationSec = Number(video?.duration_sec)
@@ -84,7 +81,6 @@ export default function VideoCard({
   const canOpen = Boolean(directoryPath && videoPath)
   const inputId = `check-${video?.location_id || video.id}`
   const javCode = String(video?.jav?.code || video?.locations?.[0]?.jav?.code || '').trim()
-  const hasScrapeOverride = Boolean(String(video?.jav_scrape_override || '').trim())
   const canOpenFile = Boolean(onOpenFile)
   const canRevealFile = Boolean(onRevealFile)
   const thumbnailVersion = encodeURIComponent(
@@ -102,6 +98,16 @@ export default function VideoCard({
       if (state.viewMode !== 'video') state.setViewMode('video')
       state.setVideoDirectoryFilter({ directory_id: directoryId, path: relativeDirectoryPath })
     })
+  }
+
+  // Intercept the shortcut before playback. Other controls keep their native clicks.
+  const handleSelectionShortcut = (event) => {
+    if (!showSelection || !onToggle || !(event.ctrlKey || event.metaKey)) return
+    if (!event.currentTarget.contains(event.target)) return
+    const control = event.target.closest('a, button, input')
+    if (control && !control.hasAttribute('data-video-play')) return
+    event.stopPropagation()
+    onToggle(video)
   }
 
   const handleOpenFile = async (event) => {
@@ -161,6 +167,7 @@ export default function VideoCard({
 
   return (
     <div
+      onClickCapture={handleSelectionShortcut}
       className={`video-card relative flex flex-col overflow-hidden rounded-lg border bg-white shadow transition-all dark:bg-ui-surface ${
         checked
           ? 'border-sky-400 ring-2 ring-sky-200 dark:border-sky-400 dark:ring-sky-800'
@@ -174,7 +181,7 @@ export default function VideoCard({
               id={inputId}
               type="checkbox"
               checked={checked}
-              onChange={onToggle}
+              onChange={() => onToggle(video)}
               className="video-select-check"
               onClick={(e) => e.stopPropagation()}
               onPointerUp={(e) => {
@@ -216,7 +223,7 @@ export default function VideoCard({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
-                  onOpenTagPicker()
+                  onOpenTagPicker(video.id)
                 }}
                 aria-label={zh('修改标签', 'Edit tags')}
                 className={coverButtonClassName}
@@ -267,17 +274,14 @@ export default function VideoCard({
               <MovieEdit className="h-4 w-4" fontSize="inherit" />
             </button>
           </Tooltip>
-          <Tooltip title={zh('刮削设置', 'Scrape settings')}>
+          <Tooltip title={zh('视频刮削', 'Video scrape')}>
             <button
               type="button"
               onClick={handleOpenScrapeSettings}
-              aria-label={zh('刮削设置', 'Scrape settings')}
+              aria-label={zh('视频刮削', 'Video scrape')}
               className={coverButtonClassName}
             >
-              <ManageSearchIcon
-                className={`h-4 w-4 ${hasScrapeOverride ? 'text-blue-300' : ''}`}
-                fontSize="inherit"
-              />
+              <ManageSearchIcon className="h-4 w-4" fontSize="inherit" />
             </button>
           </Tooltip>
         </div>
@@ -293,6 +297,7 @@ export default function VideoCard({
               e.currentTarget.blur()
             }}
             className="pointer-events-auto rounded-full bg-black/60 p-2.5 hover:bg-black/80"
+            data-video-play
             aria-label={zh('播放', 'Play')}
             title={zh('播放', 'Play')}
           >
@@ -377,29 +382,6 @@ export default function VideoCard({
           </div>
         ) : null}
       </div>
-      {showTasks && (
-        <AppModal
-          ariaLabelledby="video-task-title"
-          className="p-3"
-          contentClassName="flex max-h-[90dvh] w-full max-w-2xl flex-col gap-3 overflow-hidden rounded-2xl bg-white p-4 shadow-xl dark:bg-ui-surface dark:text-ui-text"
-          onClose={() => setShowTasks(false)}
-          zIndex={1400}
-        >
-          <header className="flex items-center justify-between">
-            <h3 id="video-task-title" className="font-semibold">
-              {zh('最近一次刮削任务', 'Latest scrape task')}
-            </h3>
-            <button
-              type="button"
-              className="rounded px-2 py-1 text-sm hover:bg-zinc-100 dark:hover:bg-ui-hover"
-              onClick={() => setShowTasks(false)}
-            >
-              {zh('关闭', 'Close')}
-            </button>
-          </header>
-          <ScrapeTasks video={video} />
-        </AppModal>
-      )}
       <Popover
         open={Boolean(editAnchorEl)}
         anchorEl={editAnchorEl}
@@ -409,17 +391,6 @@ export default function VideoCard({
         transformOrigin={{ vertical: 'center', horizontal: 'left' }}
       >
         <div className="flex min-w-[112px] flex-col p-1">
-          <button
-            type="button"
-            onClick={() => {
-              closeEditMenu()
-              setShowTasks(true)
-            }}
-            className="inline-flex items-center gap-2 rounded px-2 py-1.5 text-left text-xs text-gray-700 hover:bg-gray-50 dark:text-ui-secondary dark:hover:bg-ui-hover"
-          >
-            <ChecklistIcon className="h-4 w-4" fontSize="inherit" />
-            <span>{zh('刮削任务', 'Scrape tasks')}</span>
-          </button>
           <button
             type="button"
             onClick={handleRename}
@@ -441,3 +412,5 @@ export default function VideoCard({
     </div>
   )
 }
+
+export default memo(VideoCard)

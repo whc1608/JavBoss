@@ -23,17 +23,6 @@ type fileLink struct {
 
 // link 先核对文件位置和视频身份，再检查跳过规则、识别番号并建立关联。
 func (batch *Batch) link(ctx context.Context, task *models.JavScrapeFileTask) error {
-	select {
-	case linkSlots <- struct{}{}:
-		defer func() { <-linkSlots }()
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	task.Started = now()
-	if err := progress(batch.store.SaveFileTask(task)); err != nil {
-		return err
-	}
-
 	video, err := batch.store.GetVideoForJavScan(ctx, task.LocationID)
 	if err != nil {
 		return err
@@ -100,7 +89,15 @@ func (link fileLink) identify(ctx context.Context, forcedCode string, candidates
 		task.Code = video.JavCode
 	}
 	if forcedCode == "" || !reuse {
-		step := models.JavScrapeStep{Name: "identify", Status: "success", Data: map[string]any{"codes": codes}}
+		// 同一番号可以命中多条规则。保留各组原始顺序，同时兼容使用合并列表的客户端。
+		step := models.JavScrapeStep{Name: "identify", Status: "success", Data: map[string]any{
+			"codes": codes,
+			"codes_by_group": map[string][]string{
+				"censored":   candidates.Censored,
+				"uncensored": candidates.Uncensored,
+				"fc2":        candidates.FC2,
+			},
+		}}
 		if err := link.recorder.record(step); err != nil {
 			return err
 		}
@@ -150,7 +147,6 @@ func (link fileLink) save(ctx context.Context, name string, movieID int64) error
 		return err
 	}
 	link.task.JavID = movieID
-	link.task.Status = "pending"
 	return nil
 }
 

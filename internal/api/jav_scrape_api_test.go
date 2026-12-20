@@ -145,3 +145,166 @@ func TestScrapeEventStream(t *testing.T) {
 		t.Fatalf("cancel: %d", w.Code)
 	}
 }
+
+func TestScrapeVideoByLocation(t *testing.T) {
+	conn := javEditTestDB(t)
+	router := gin.New()
+	scrapeRoutes(router)
+	dir := models.Directory{Path: t.TempDir()}
+	video := models.Video{Fingerprint: "single-scrape", JavScrapeOverride: ":skip"}
+	movie := models.Jav{Code: "ABC-123"}
+	for _, record := range []any{&dir, &video, &movie} {
+		if err := conn.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := db.Default()
+	location, err := store.UpsertVideoLocation(t.Context(), video.ID, dir.ID, "unknown.mp4", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := store.UpsertVideoLocation(t.Context(), video.ID, dir.ID, "folder/ABC-123.mp4", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.GET("/videos/:id/jav-scrape/possible-codes", getVideoJavScrapePossibleCodes)
+	rec := httptest.NewRecorder()
+	path := fmt.Sprintf("/videos/%d/jav-scrape/possible-codes?location_id=%d", video.ID, other.ID)
+	router.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ABC-123.mp4") {
+		t.Fatalf("selected filename: %d %s", rec.Code, rec.Body)
+	}
+	post := func(id, locationID int64, status int) int64 {
+		t.Helper()
+		body := fmt.Sprintf(`{"location_id":%d}`, locationID)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest("POST", fmt.Sprintf("/videos/%d/scrape", id), strings.NewReader(body)))
+		if rec.Code != status {
+			t.Fatalf("%s: got %d %s, want %d", body, rec.Code, rec.Body, status)
+		}
+		var result struct{ ID int64 }
+		if status == http.StatusAccepted {
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || result.ID == 0 {
+				t.Fatalf("invalid response: %s", rec.Body)
+			}
+		}
+		return result.ID
+	}
+	post(video.ID, 0, 400)
+	post(video.ID+1, location.ID, 404)
+	router.PATCH("/videos/:id/jav-scrape", updateVideoJavScrapeSettings)
+	var previous int64
+	for _, tc := range []struct{ mode, code, want, override string }{
+		{"auto", "", "unmatched", ""},
+		{"code", "abc-123", "success", movie.Code},
+	} {
+		body := fmt.Sprintf(`{"mode":%q,"code":%q}`, tc.mode, tc.code)
+		saved := httptest.NewRecorder()
+		router.ServeHTTP(saved, httptest.NewRequest("PATCH", fmt.Sprintf("/videos/%d/jav-scrape", video.ID), strings.NewReader(body)))
+		if saved.Code != http.StatusOK {
+			t.Fatal(saved.Body.String())
+		}
+		rows, err := store.VideoScrapes(t.Context(), video.ID)
+		if err != nil || (previous == 0 && len(rows) != 0) || (previous != 0 && (len(rows) != 1 || rows[0].Status != "unmatched")) {
+			t.Fatalf("saving changed task history: %+v err=%v", rows, err)
+		}
+		id := post(video.ID, location.ID, 202)
+		if previous != 0 && previous != id {
+			t.Fatal("did not reuse location task")
+		}
+		previous = id
+		for deadline := time.Now().Add(5 * time.Second); ; {
+			detail, err := store.ScrapeDetail(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if detail.Finished > 0 || time.Now().After(deadline) {
+				if detail.Status != tc.want || detail.LocationID != location.ID || detail.Finished == 0 {
+					t.Fatalf("unexpected result: %+v", detail)
+				}
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		current, err := store.GetVideoForJavScan(t.Context(), location.ID)
+		if err != nil || current.JavScrapeOverride != tc.override || current.JavCode != tc.override {
+			t.Fatalf("video=%+v err=%v", current, err)
+		}
+	}
+	if _, err := store.ClaimScrape(t.Context(), previous); err != nil {
+		t.Fatal(err)
+	}
+	post(video.ID, location.ID, 409)
+	current, err := store.GetVideoForJavScan(t.Context(), location.ID)
+	if err != nil || current.JavScrapeOverride != movie.Code || current.JavCode != movie.Code {
+		t.Fatalf("busy request changed video: %+v err=%v", current, err)
+	}
+}
+
+func TestUpdateVideoJavScrapeSettingsBatch(t *testing.T) {
+	router := gin.New()
+	router.PATCH("/videos/jav-scrape", updateVideoJavScrapeSettingsBatch)
+	const original = ":manual:ABC-123"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		override   string
+	}{
+		{"filename keeps links", `{"ids":[1,2,1],"mode":"auto"}`, 200, ""},
+		{"skip clears all copies", `{"ids":[1,2,1],"mode":"skip"}`, 200, models.JavScrapeOverrideSkip},
+		{"missing video rolls back", `{"ids":[1,2,99],"mode":"skip"}`, 404, original},
+		{"missing mode", `{"ids":[1]}`, 400, original},
+		{"invalid id", `{"ids":[1,0],"mode":"skip"}`, 400, original},
+		{"empty selection", `{"ids":[],"mode":"auto"}`, 400, original},
+		{"forced code unsupported", `{"ids":[1],"mode":"code","code":"ABC-123"}`, 400, original},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := javEditTestDB(t)
+			dir := models.Directory{Path: t.TempDir()}
+			movie := models.Jav{Code: "ABC-123"}
+			for _, row := range []any{&dir, &movie} {
+				if err := conn.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			for id := int64(1); id <= 3; id++ {
+				video := models.Video{ID: id, Fingerprint: fmt.Sprint(id), JavScrapeOverride: original}
+				if err := conn.Create(&video).Error; err != nil {
+					t.Fatal(err)
+				}
+				for copyIndex := range 2 {
+					location := models.VideoLocation{VideoID: id, DirectoryID: dir.ID, RelativePath: fmt.Sprintf("%d-%d.mp4", id, copyIndex), JavID: &movie.ID}
+					if err := conn.Create(&location).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest("PATCH", "/videos/jav-scrape", strings.NewReader(tc.body)))
+			if rec.Code != tc.status || (tc.status == 200 && rec.Body.String() != `{"updated":2}`) {
+				t.Fatalf("%d %s", rec.Code, rec.Body)
+			}
+			var videos []models.Video
+			if err := conn.Preload("Locations").Find(&videos).Error; err != nil {
+				t.Fatal(err)
+			}
+			if len(videos) != 3 {
+				t.Fatal("unexpected video count")
+			}
+			for _, video := range videos {
+				want := tc.override
+				if video.ID == 3 {
+					want = original
+				}
+				if video.JavScrapeOverride != want || len(video.Locations) != 2 {
+					t.Fatalf("unexpected video %d: %q, %d locations", video.ID, video.JavScrapeOverride, len(video.Locations))
+				}
+				for _, location := range video.Locations {
+					if (location.JavID == nil) != (want == models.JavScrapeOverrideSkip) {
+						t.Fatalf("unexpected link for location %d", location.ID)
+					}
+				}
+			}
+		})
+	}
+}

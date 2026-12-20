@@ -486,7 +486,10 @@ export default function PlayerModal({
       .getChild('progressControl')
       .getChild('seekBar')
       .getChild('mouseTimeDisplay')
-    previewDisplay?.setSource({ id: video.id, locationId: playback.locationId })
+    previewDisplay?.setSource({
+      id: video.id,
+      locationId: playback.locationId,
+    })
     setStartupFinishedVideo(null)
     const finishStartup = () => {
       if (activePlaybackRef.current === playback) setStartupFinishedVideo(video)

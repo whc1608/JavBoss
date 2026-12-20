@@ -10,7 +10,8 @@ import SettingsRoundedIcon from '@mui/icons-material/SettingsRounded'
 import StopRoundedIcon from '@mui/icons-material/StopRounded'
 import { CircularProgress, IconButton, Switch } from '@mui/material'
 
-import ScrapeTasks from '@/features/jav/components/ScrapeTasks'
+import { directoryWorkStatus, formatScanElapsedTime } from '@/features/directories/scanStatus'
+import DirectoryScrapeTasksModal from '@/features/directories/components/DirectoryScrapeTasksModal'
 import DirectoryPickerModal from '@/features/directories/components/DirectoryPickerModal'
 import DirectoryCleanupPanel from '@/features/directories/components/DirectoryCleanupPanel'
 import DirectoryDuplicatesPanel from '@/features/directories/components/DirectoryDuplicatesPanel'
@@ -125,17 +126,6 @@ const formatScanDuration = (summary) => {
   const minutes = totalMinutes % 60
   return zh(`${hours} 小时 ${minutes} 分`, `${hours} hr ${minutes} min`)
 }
-
-const formatScanElapsedTime = (elapsedMS) => {
-  const value = Number(elapsedMS)
-  const seconds = Number.isFinite(value) ? Math.max(0, Math.floor(value / 1000)) : 0
-  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
-    .map((part) => String(part).padStart(2, '0'))
-    .join(':')
-}
-
-const directoryWorkStatus = (directory) =>
-  directory?.work_status || (directory?.is_scanning ? 'scanning' : 'idle')
 
 const directoryWorkStatusDisplay = (status) => {
   switch (status) {
@@ -288,7 +278,11 @@ export default function DirectoryManager({
   const [rowErrorMsg, setRowErrorMsg] = useState('')
   const [savingId, setSavingId] = useState(null)
   const [savingEnabledId, setSavingEnabledId] = useState(null)
-  const [deletingId, setDeletingId] = useState(null)
+  const [deletePrompt, setDeletePrompt] = useState(null)
+  const deletingId = deletePrompt?.pending ? deletePrompt.id : null
+  const deleteTarget =
+    deletePrompt && directories.find((d) => d.id === deletePrompt.id && !d.is_delete)
+  const deleteBlocked = directoryWorkStatus(deleteTarget) !== 'idle'
   const [processingId, setProcessingId] = useState(null)
   const [scanningId, setScanningId] = useState(null)
   const [stoppingId, setStoppingId] = useState(null)
@@ -340,6 +334,7 @@ export default function DirectoryManager({
       setAdding(false)
       setEditId(null)
       setEditPath('')
+      setDeletePrompt(null)
       setRowErrorId(null)
       setRowErrorMsg('')
       setScanSettingsDirectory(null)
@@ -454,28 +449,18 @@ export default function DirectoryManager({
     }
   }
 
-  const handleDelete = async (dir) => {
-    if (!dir?.id || dir.is_delete) return
-    const ok = window.confirm(
-      zh(
-        '删除后将不再扫描该目录，该目录下的文件位置会不可用。确认删除？',
-        'This directory will no longer be scanned and file locations under it will become unavailable. Delete it?'
-      )
-    )
-    if (!ok) return
+  const handleDelete = async () => {
+    if (!deleteTarget?.id || deleteBlocked || deletingId != null) return
+    const { id } = deleteTarget
     setRowErrorId(null)
     setRowErrorMsg('')
-    setDeletingId(dir.id)
+    setDeletePrompt({ id, pending: true })
     try {
-      await onDelete?.(dir.id)
-      if (editId === dir.id) {
-        cancelEdit()
-      }
+      await onDelete(id)
+      setDeletePrompt(null)
+      if (editId === id) cancelEdit()
     } catch (err) {
-      setRowErrorId(dir.id)
-      setRowErrorMsg(getErrorMessage(err))
-    } finally {
-      setDeletingId(null)
+      setDeletePrompt({ id, error: getErrorMessage(err) })
     }
   }
 
@@ -639,7 +624,7 @@ export default function DirectoryManager({
             const scanModeDisplay = d.cloud_scan_mode
               ? zh('网盘模式', 'Cloud drive mode')
               : zh('普通模式', 'Normal mode')
-            const scanSettingsDisplay = `${zh('扫描设置：', 'Scan settings: ')}${scanScheduleDisplay} · ${scanModeDisplay}`
+            const scanSettingsDisplay = `${scanScheduleDisplay} · ${scanModeDisplay}`
             const working =
               savingId === d.id ||
               savingEnabledId === d.id ||
@@ -898,8 +883,9 @@ export default function DirectoryManager({
                               ? zh('删除中…', 'Deleting...')
                               : zh('删除', 'Delete')
                           }
-                          onClick={() => handleDelete(d)}
-                          disabled={d.is_delete || working}
+                          aria-haspopup="dialog"
+                          onClick={() => setDeletePrompt({ id: d.id })}
+                          disabled={d.is_delete || working || !onDelete}
                         >
                           {deletingId === d.id ? (
                             <CircularProgress size={16} color="inherit" />
@@ -1001,36 +987,78 @@ export default function DirectoryManager({
           </button>
         </div>
       )}
-      {open && scrapeDirectory && (
+      {open && deleteTarget && (
         <AppModal
-          ariaLabelledby="directory-scrapes-title"
-          className="p-2 sm:p-5"
-          contentClassName="flex h-[90dvh] max-h-[960px] w-full max-w-5xl flex-col gap-3 overflow-hidden rounded-2xl bg-white p-3 shadow-xl sm:p-5 dark:bg-ui-surface"
-          onClose={() => setScrapeDirectory(null)}
+          ariaLabelledby="directory-delete-title"
+          contentProps={{
+            'aria-describedby': 'directory-delete-path directory-delete-description',
+          }}
+          className="p-4"
+          contentClassName="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-5 shadow-xl dark:bg-ui-surface"
+          onClose={() => setDeletePrompt(null)}
+          closeDisabled={deletePrompt.pending}
           zIndex={1400}
         >
-          <header className="flex shrink-0 items-center gap-3">
-            <div className="min-w-0 flex-1">
-              <h3 id="directory-scrapes-title" className="font-semibold dark:text-ui-text">
-                {zh('刮削任务', 'Scrape tasks')}
-              </h3>
-              <p
-                className="truncate text-xs text-zinc-500 dark:text-ui-secondary"
-                title={displayPath(scrapeDirectory.path)}
-              >
-                {displayPath(scrapeDirectory.path)}
-              </p>
-            </div>
-            <IconButton
-              aria-label={zh('关闭', 'Close')}
-              onClick={() => setScrapeDirectory(null)}
-              size="small"
+          <h3
+            id="directory-delete-title"
+            className="flex items-center gap-2 font-semibold text-zinc-900 dark:text-ui-text"
+          >
+            <DeleteOutlineRoundedIcon fontSize="small" className="text-red-600 dark:text-red-400" />
+            {zh('确认删除目录？', 'Delete directory?')}
+          </h3>
+          <p
+            id="directory-delete-path"
+            className="mt-4 max-h-[25dvh] overflow-y-auto whitespace-pre-wrap break-all rounded-lg bg-zinc-100 px-3 py-2 text-sm font-medium text-zinc-900 dark:bg-ui-muted dark:text-ui-text"
+          >
+            {displayPath(deleteTarget.path)}
+          </p>
+          <p
+            id="directory-delete-description"
+            className="mt-3 text-sm leading-6 text-zinc-600 dark:text-ui-secondary"
+          >
+            {zh(
+              '此操作只会清除部分 JavBoss 的运行数据，不会移除您的任何目录文件。',
+              'This only clears some temporary JavBoss data. It does not remove any of your folders or files.'
+            )}
+            <strong className="mt-2 block font-semibold text-zinc-800 dark:text-ui-text">
+              {zh(
+                '视频的相关数据不会丢失，以后再次被扫描到时会自动恢复。',
+                'JavBoss keeps each video’s data and automatically restores it the next time it scans that video.'
+              )}
+            </strong>
+          </p>
+          {(deleteBlocked || deletePrompt.error) && (
+            <p role="alert" className="mt-3 text-sm text-red-600 dark:text-red-300">
+              {deleteBlocked
+                ? zh('目录正在处理任务，请稍后再试。', 'This directory is busy. Try again later.')
+                : deletePrompt.error}
+            </p>
+          )}
+          <div className="mt-5 flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDeletePrompt(null)}
+              disabled={deletePrompt.pending}
+              className="rounded border px-3 py-1.5 text-sm text-zinc-700 hover:bg-zinc-50 disabled:opacity-60 dark:border-ui-border dark:text-ui-secondary dark:hover:bg-ui-hover"
             >
-              <CloseRoundedIcon fontSize="small" />
-            </IconButton>
-          </header>
-          <ScrapeTasks directoryId={scrapeDirectory.id} />
+              {zh('取消', 'Cancel')}
+            </button>
+            <button
+              type="button"
+              onClick={handleDelete}
+              disabled={deleteBlocked || deletePrompt.pending}
+              className="rounded bg-red-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-60"
+            >
+              {deletePrompt.pending ? zh('删除中…', 'Deleting...') : zh('确认删除', 'Delete')}
+            </button>
+          </div>
         </AppModal>
+      )}
+      {open && scrapeDirectory && (
+        <DirectoryScrapeTasksModal
+          directory={scrapeDirectory}
+          onClose={() => setScrapeDirectory(null)}
+        />
       )}
       {ffmpegPrompt && (
         <AppModal

@@ -1,6 +1,13 @@
 import { zh } from '@/utils/i18n'
 import { providerNames } from '@/features/jav/providerNames'
 
+export const scrapeQueueLabels = {
+  pending_scrape: ['等待刮削', 'Awaiting scrape'],
+  pending_cover: ['等待封面下载', 'Awaiting cover download'],
+  pending_enrichment: ['等待补全', 'Awaiting enrichment'],
+}
+export const activeScrapeStatuses = ['running', ...Object.keys(scrapeQueueLabels)]
+
 const steps = {
   check: ['检查刮削条件', 'Check eligibility'],
   identify: ['识别番号', 'Identify movie code'],
@@ -14,7 +21,7 @@ const steps = {
   link: ['关联视频文件', 'Link video file'],
   studio: ['补全片商', 'Find studio'],
   series: ['补全系列', 'Find series'],
-  series_studio: ['补全系列所属片商', 'Set series studio'],
+  series_studio: ['设置系列所属片商', 'Set series studio'],
   idols: ['补全演员列表', 'Find cast'],
   cover: ['下载封面', 'Download cover'],
 }
@@ -46,7 +53,7 @@ export function readAttempts(values) {
     : []
 }
 
-export function failureMessage(error = '') {
+export function failureMessage(error = '', fallback) {
   if (/video location missing or replaced/i.test(error))
     return zh(
       '文件已移除或被替换，请重新扫描目录。',
@@ -84,18 +91,35 @@ export function failureMessage(error = '') {
       '无法连接数据源，请检查网络和代理设置。',
       'Could not reach the source. Check your network and proxy settings.'
     )
-  return zh(
-    '未能完成操作。可展开查看错误详情，或稍后重试。',
-    'The operation failed. Review the error details or try again later.'
+  return (
+    fallback ??
+    zh(
+      '未能完成操作。可展开查看错误详情，或稍后重试。',
+      'The operation failed. Review the error details or try again later.'
+    )
   )
 }
 
-export function describeStep(step) {
+export function describeStep(step, attempts = readAttempts(step.attempts)) {
   const { name, status, data, error } = step
-  if (status === 'failed')
+  if (status === 'failed') {
+    if (name === 'metadata') {
+      const failed = attempts.filter((attempt) => attempt.status === 'failed')
+      if (failed.length) {
+        const sources = [...new Set(failed.map((attempt) => attempt.provider))].join(zh('、', ', '))
+        const misses = attempts.filter((attempt) => attempt.status === 'not_found').length
+        const summary = zh(`${sources} 查询失败。`, `Lookup failed on ${sources}. `)
+        const fallback =
+          misses && misses + failed.length === attempts.length
+            ? zh('其余查询均未匹配。', 'No other lookup found a match.')
+            : zh('请稍后重试。', 'Try again later.')
+        return summary + failureMessage(error, fallback)
+      }
+    }
     return error
       ? failureMessage(error)
       : zh('此步骤未完成，请稍后重试。', 'This step failed. Try again later.')
+  }
   if (status === 'canceled') return zh('此步骤已停止。', 'This step was canceled.')
   if (status === 'pending') return zh('等待执行。', 'Waiting to start.')
   if (status === 'running') {
@@ -136,6 +160,8 @@ export function describeStep(step) {
         )
       case 'series_has_studio':
         return zh('该系列已有所属片商，无需补全。', 'The series already has a studio.')
+      case 'confirmed_no_series':
+        return zh('已标记为无系列，跳过系列查询。', 'Marked as standalone. Series lookup skipped.')
       case 'no_series':
         return zh('影片未关联系列，无需补全。', 'This movie has no linked series.')
       case 'no_studio':
@@ -237,14 +263,14 @@ export function describeStep(step) {
       )
     }
     case 'series':
+      if (data.no_series) return zh('已将影片标记为无系列。', 'Movie marked as standalone.')
       return zh('已关联系列「' + data.series + '」', 'Linked to the series “' + data.series + '”')
-    case 'series_studio': {
-      const series = [data.series, data.series_en].filter(Boolean)
+    case 'series_studio':
+      if (!data.series) return zh('已关联系列与片商。', 'Linked the series to its studio.')
       return zh(
-        '已将「' + data.studio + '」设置为系列「' + series.join('」、「') + '」的所属片商。',
-        'Set “' + data.studio + '” as the studio for “' + series.join('” and “') + '”.'
+        '已将「' + data.studio + '」设置为系列「' + data.series + '」的所属片商。',
+        'Set “' + data.studio + '” as the studio for “' + data.series + '”.'
       )
-    }
     case 'idols': {
       const actors = data.actors.join(zh('、', ', '))
       return zh('已关联演员 ' + actors, 'Linked cast members include ' + actors)

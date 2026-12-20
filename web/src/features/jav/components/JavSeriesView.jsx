@@ -1,5 +1,6 @@
+import { useMediaItem } from '@/state/entities/useMediaItem'
 import Tooltip from '@/shared/ui/Tooltip'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined'
 import { useStore } from '@/store'
 import { preferChineseSeries, getSeriesDisplayName } from '@/features/jav/titleTranslation'
@@ -122,31 +123,28 @@ function JavSeriesGrid({ items, onSelectSeries, onSelectStudio, onOpenFavorites,
   )
 }
 
-export function SeriesCard({
+export const SeriesCard = memo(function SeriesCard({
   item,
   href,
   onSelectSeries,
   onSelectStudio,
   onOpenFavorites,
-  onUpdated,
   onOpenEditor,
 }) {
   const [editing, setEditing] = useState(false)
-  const [savedTranslation, setSavedTranslation] = useState(null)
-  const displayItem =
-    savedTranslation?.item === item ? { ...item, ...savedTranslation.updated } : item
+  const displayItem = useMediaItem('series', item)
   const preferChinese = useStore((state) => preferChineseSeries(state.config))
   const sampleCode = String(item?.sample_code || '').trim()
   const cover = sampleCode ? `/jav/${encodeURIComponent(sampleCode)}/cover` : null
   const name = getSeriesDisplayName(displayItem, preferChinese) || zh('未知系列', 'Unknown series')
-  const studioName = String(item?.studio_name || '').trim()
-  const studioId = Number(item?.studio_id)
+  const studioName = String(displayItem?.studio_name || '').trim()
+  const studioId = Number(displayItem?.studio_id)
   const canFilterStudio =
     studioName && Number.isFinite(studioId) && studioId > 0 && typeof onSelectStudio === 'function'
   const workCount = Number(item?.work_count)
   const showWorkCount = Number.isFinite(workCount) && workCount > 0
   const favoriteCount = useJavFavoriteCount('series', item)
-  const searchName = String(item?.name || '').trim()
+  const searchName = String(displayItem?.name || '').trim()
   const javDBSearchURL = searchName
     ? `https://javdb.com/search?f=series&q=${encodeURIComponent(searchName)}`
     : ''
@@ -162,7 +160,7 @@ export function SeriesCard({
       return
     }
     e.preventDefault()
-    onSelectSeries?.(item)
+    onSelectSeries?.(displayItem)
   }
 
   const handleStudioClick = (e) => {
@@ -192,14 +190,7 @@ export function SeriesCard({
   return (
     <>
       {editing && (
-        <JavSeriesTranslationModal
-          item={displayItem}
-          onClose={() => setEditing(false)}
-          onSaved={(updated) => {
-            setSavedTranslation({ item, updated })
-            onUpdated?.(updated)
-          }}
-        />
+        <JavSeriesTranslationModal item={displayItem} onClose={() => setEditing(false)} />
       )}
       <a
         href={href || '#'}
@@ -208,7 +199,7 @@ export function SeriesCard({
         onKeyDown={(e) => {
           if (e.target === e.currentTarget && e.key === ' ') {
             e.preventDefault()
-            onSelectSeries?.(item)
+            onSelectSeries?.(displayItem)
           }
         }}
       >
@@ -216,8 +207,8 @@ export function SeriesCard({
           <button
             type="button"
             className="card-hover-focus-visible absolute bottom-2 right-2 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white opacity-0 group-hover:opacity-100"
-            title={zh('编辑系列译名', 'Edit series translation')}
-            aria-label={zh('编辑系列译名', 'Edit series translation')}
+            title={zh('编辑系列', 'Edit series')}
+            aria-label={zh('编辑系列', 'Edit series')}
             onClick={(event) => {
               event.preventDefault()
               event.stopPropagation()
@@ -275,7 +266,10 @@ export function SeriesCard({
           </button>
         </div>
         <div className="flex flex-1 flex-col gap-1 p-3">
-          <div className="line-clamp-2 text-sm font-semibold leading-tight" title={item.name}>
+          <div
+            className="line-clamp-2 text-sm font-semibold leading-tight"
+            title={displayItem.name}
+          >
             {name}
           </div>
           <div className="flex min-w-0 items-center gap-2 text-xs text-gray-500 dark:text-ui-faint">
@@ -308,4 +302,4 @@ export function SeriesCard({
       </a>
     </>
   )
-}
+})

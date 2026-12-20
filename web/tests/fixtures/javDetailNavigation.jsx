@@ -9,7 +9,7 @@ import JavGrid from '@/features/jav/components/JavGrid'
 import JavDetailRoute from '@/features/jav/components/JavDetailRoute'
 import JavStudioDetailModal from '@/features/jav/components/JavStudioDetailModal'
 import { useStore } from '@/store'
-import { buildUrlFromState } from '@/utils/urlState'
+import useLibraryLinks from '@/navigation/useLibraryLinks'
 import { navigationRoute } from '@/navigation/queryState'
 import '@/index.css'
 
@@ -30,7 +30,6 @@ const item = {
   videos: [],
   sample_images: ['not_found'],
 }
-useStore.setState({ javItems: location.search.includes('jav_detail=') ? [] : [item] })
 window.testStore = useStore
 window.favoriteSelections = { jav: [], series: [] }
 window.holdSampleImages = true
@@ -42,6 +41,8 @@ const sampleImages = Array.from({ length: 60 }, (_, i) => ({
 window.javDetailRequests = 0
 window.fixtureLoadId = Math.random()
 window.fetch = async (url) => {
+  if (new URL(url, location.origin).pathname === '/jav')
+    return Response.json({ items: [item], total: 1 })
   if (String(url).endsWith('/favorite-groups')) {
     const type = String(url).includes('/series/') ? 'series' : 'jav'
     return Response.json({ selected_group_ids: window.favoriteSelections[type] })
@@ -63,6 +64,8 @@ window.fetch = async (url) => {
   }
   return new Response('Not found', { status: 404 })
 }
+if (!location.search.includes('jav_detail=')) await useStore.getState().loadJavs()
+
 function Fixture() {
   const snapshot = useStore((state) => state.navigation)
   const state = navigationRoute(snapshot)
@@ -72,9 +75,9 @@ function Fixture() {
     route.navigateFromJavDetail(() =>
       useStore.getState().navigateToRoute({ ...state, jav: { ...state.jav, ...filters } })
     )
+  const { buildRelatedJavUrl } = useLibraryLinks(route.pathname)
   const actions = {
-    buildJavUrl: (options) =>
-      buildUrlFromState({ ...state, jav: { ...state.jav, ...options } }, location.pathname),
+    buildJavUrl: buildRelatedJavUrl,
     onStudioClick: (value) => select({ studioId: value.id }),
     onSeriesClick: (value) => select({ seriesId: value.id }),
     onIdolClick: (value) =>

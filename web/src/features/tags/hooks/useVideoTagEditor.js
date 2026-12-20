@@ -1,26 +1,20 @@
 import { useStore } from '@/store'
 import { useShallow } from 'zustand/react/shallow'
 import { useState, useCallback, useMemo } from 'react'
-import { replaceTagsForVideos } from '@/features/tags/api'
 import { getErrorMessage } from '@/utils/errors'
 
 export default function useVideoTagEditor({ showCenterToast }) {
-  const { videos, tags } = useStore(
-    useShallow((state) => ({ videos: state.videos, tags: state.tags }))
-  )
+  const { videos } = useStore(useShallow((state) => ({ videos: state.videos })))
   const [tagPickerFor, setTagPickerFor] = useState(null)
 
   const [tagPickerSelected, setTagPickerSelected] = useState([])
 
-  const openTagEditor = useCallback(
-    (videoId) => {
-      setTagPickerFor(videoId)
-      const target = videos.find((v) => v.id === videoId)
-      const initial = Array.isArray(target?.tags) ? target.tags.map((t) => String(t.id)) : []
-      setTagPickerSelected(initial)
-    },
-    [videos]
-  )
+  const openTagEditor = useCallback((videoId) => {
+    setTagPickerFor(videoId)
+    const target = useStore.getState().videos.find((v) => v.id === videoId)
+    const initial = Array.isArray(target?.tags) ? target.tags.map((t) => String(t.id)) : []
+    setTagPickerSelected(initial)
+  }, [])
 
   const tagPickerExisting = useMemo(() => {
     if (!tagPickerFor) return []
@@ -52,17 +46,7 @@ export default function useVideoTagEditor({ showCenterToast }) {
       return
     }
     try {
-      await replaceTagsForVideos([tagPickerFor], selectedIds)
-      useStore.setState((state) => {
-        if (!Array.isArray(state.videos)) return {}
-        const tagLookup = new Map((tags || []).map((tag) => [tag.id, tag]))
-        const nextVideos = state.videos.map((video) => {
-          if (video.id !== tagPickerFor) return video
-          const nextTags = selectedIds.map((id) => tagLookup.get(id)).filter(Boolean)
-          return { ...video, tags: nextTags }
-        })
-        return { videos: nextVideos }
-      })
+      await useStore.getState().saveVideoTags([tagPickerFor], selectedIds, 'replace')
     } catch (err) {
       console.error('update tags failed', err)
       showCenterToast(getErrorMessage(err))

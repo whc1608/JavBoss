@@ -158,11 +158,22 @@ export function JavEditDropdown({
   disabled,
 }) {
   const rootRef = useRef(null)
+  const triggerRef = useRef(null)
   const selected = optionById(options, selectedId)
-  const choose = (id) => {
-    onSelect(String(id))
+  const closePicker = () => {
     onSearchChange('')
     onOpenChange(false)
+    triggerRef.current?.focus()
+  }
+  const handleEscape = (event) => {
+    if (!open || event.key !== 'Escape' || event.nativeEvent.isComposing) return
+    event.stopPropagation()
+    event.preventDefault()
+    closePicker()
+  }
+  const choose = (id) => {
+    onSelect(String(id))
+    closePicker()
   }
   const submitName = () => {
     if (disabled || !search.trim()) return
@@ -173,59 +184,65 @@ export function JavEditDropdown({
   useCloseOnOutsidePointer(open, rootRef, onOpenChange)
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} role="group" aria-label={label} className="relative">
       <div className="block text-[13px] font-semibold text-black dark:text-ui-text">{label}</div>
       <button
         type="button"
-        className="form-field mt-2 flex w-full items-center justify-between rounded-md border border-gray-300 bg-white px-3 py-2 text-left text-sm text-gray-900 outline-none hover:border-gray-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500 dark:hover:border-ui-faint"
-        onClick={() => onOpenChange?.(!open)}
+        className="form-field mt-2 flex w-full items-center rounded-md border border-gray-300 bg-white px-3 py-2 text-left text-sm font-medium text-gray-900 outline-none hover:border-gray-400 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:cursor-not-allowed disabled:bg-gray-50 disabled:text-gray-500 dark:hover:border-ui-faint"
+        ref={triggerRef}
+        onKeyDown={handleEscape}
+        onClick={() => {
+          if (!open) onSearchChange('')
+          onOpenChange(!open)
+        }}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
       >
         <span className="flex min-w-0 items-center gap-1.5">
-          {selected && <JavEditOptionStatus id={selected.id} />}
+          {selected && selected.id !== 0 && <JavEditOptionStatus id={selected.id} />}
           <span className="truncate">{getOptionLabel(selected) || emptyLabel}</span>
         </span>
-        <span
-          aria-hidden="true"
-          className={`ml-2 h-1.5 w-1.5 shrink-0 rotate-45 border-b border-r border-gray-400 transition-transform dark:border-ui-secondary ${
-            open ? 'rotate-[225deg]' : ''
-          }`}
-        />
       </button>
       {open ? (
-        <div className="absolute left-0 right-0 z-20 mt-1 rounded-md border border-gray-200 bg-white p-2 shadow-xl dark:border-ui-border dark:bg-ui-surface">
+        <div className="jav-picker-panel absolute inset-x-0 z-20 mt-1 p-1.5">
           <input
             type="search"
+            // eslint-disable-next-line jsx-a11y/no-autofocus -- The user explicitly opened this search field.
+            autoFocus
+            aria-label={searchPlaceholder}
             value={search}
             onChange={(event) => onSearchChange?.(event.target.value)}
             onKeyDown={(event) => {
+              handleEscape(event)
               if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
               event.preventDefault()
               submitName()
             }}
             placeholder={searchPlaceholder}
-            className="form-field mb-2 w-full rounded border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            className="form-field mb-1.5 w-full rounded-md border border-gray-300 px-2 py-1.5 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
           />
           {search.trim() && !match && (
             <button
               type="button"
               disabled={disabled}
               onClick={submitName}
-              className="mb-1 block w-full truncate rounded bg-blue-50 px-2 py-1.5 text-left text-sm text-ui-primary-hover hover:bg-blue-100 dark:bg-ui-blue-surface dark:text-blue-300 dark:hover:bg-ui-blue-hover"
+              onKeyDown={handleEscape}
+              className="jav-picker-option mb-1 block truncate bg-blue-50 text-ui-primary-hover hover:bg-blue-100 dark:bg-ui-blue-surface dark:text-blue-300 dark:hover:bg-ui-blue-hover"
             >
               {zh(`新建“${search.trim()}”`, `Create “${search.trim()}”`)}
             </button>
           )}
-          <div className="max-h-52 overflow-y-auto" role="listbox">
+          <div
+            className="jav-picker-list max-h-52"
+            role="listbox"
+            tabIndex={-1}
+            onKeyDown={handleEscape}
+          >
             <button
               type="button"
-              className={`block w-full rounded px-2 py-1.5 text-left text-sm hover:bg-gray-50 dark:hover:bg-ui-hover ${
-                selectedId
-                  ? 'text-gray-700 dark:text-ui-secondary'
-                  : 'bg-blue-50 text-ui-primary-hover dark:bg-ui-blue-surface dark:text-blue-300'
-              }`}
+              className="jav-picker-option"
+              aria-pressed={!selectedId}
               onClick={() => choose('')}
             >
               {emptyLabel}
@@ -236,11 +253,7 @@ export function JavEditDropdown({
                 <button
                   key={option.id}
                   type="button"
-                  className={`block w-full rounded px-2 py-1.5 text-left text-sm hover:bg-gray-50 dark:hover:bg-ui-hover ${
-                    active
-                      ? 'bg-blue-50 text-ui-primary-hover dark:bg-ui-blue-surface dark:text-blue-300'
-                      : 'text-gray-800 dark:text-ui-text'
-                  }`}
+                  className="jav-picker-option"
                   onClick={() => choose(option.id)}
                   role="option"
                   aria-selected={active}
