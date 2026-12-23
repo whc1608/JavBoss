@@ -28,6 +28,7 @@ func scrapeRoutes(r gin.IRoutes) {
 	r.GET("/jav/scrape/tasks/:id", scrapeDetail)
 	r.POST("/jav/scrape/tasks/:id/retry", retryScrape)
 	r.POST("/jav/scrape/scans/:id/cancel", cancelScrape)
+	r.POST("/jav/scrape/directories/:id/retry", retryDirectory)
 }
 
 func scrapeResult(c *gin.Context, value any, err error) {
@@ -52,8 +53,9 @@ func scrapeID(c *gin.Context) int64 {
 	return id
 }
 
-// GET tasks accepts directory_id (omit for all latest scans), status (including
-// pending_scrape, pending_cover and pending_enrichment), q (filename or code) and offset.
+// GET tasks accepts directory_id (omit for all directories), status, q (filename or code) and offset.
+// The processing filter matches queued and running files. The processed filter matches all final results.
+// During a directory scan, that directory's list and counts cover only the current scan.
 // Each page contains up to 50 files.
 func scrapeTasks(c *gin.Context) {
 	page, err := db.Default().ScrapePage(c.Request.Context(), int64(queryInt(c, "directory_id", 0)), c.Query("status"), c.Query("q"), max(0, queryInt(c, "offset", 0)))
@@ -100,6 +102,24 @@ func scrapeVideo(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusAccepted, gin.H{"id": id})
+}
+
+// POST /jav/scrape/directories/:id/retry retries partial and failed files across all scans and pages.
+func retryDirectory(c *gin.Context) {
+	id := scrapeID(c)
+	if id == 0 {
+		return
+	}
+	count, err := task.RetryDirectory(directory.Context(), id)
+	if errors.Is(err, db.ErrScrapeBusy) {
+		respondLocalizedError(c, http.StatusConflict, "扫描或重试正在进行，请稍后再试。", "A scan or retry is in progress. Try again later.")
+		return
+	}
+	if err != nil {
+		scrapeResult(c, nil, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"count": count})
 }
 
 func retryScrape(c *gin.Context) {

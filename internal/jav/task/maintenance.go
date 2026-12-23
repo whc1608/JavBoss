@@ -2,6 +2,7 @@ package task
 
 import (
 	"context"
+	"sync"
 
 	"javboss/internal/db"
 	"javboss/internal/models"
@@ -17,29 +18,63 @@ func ResetStudios(ctx context.Context) error {
 	return db.Default().ResetJavStudios(ctx)
 }
 
-// Retry 认领已有文件任务，在新批次中重新执行关联和补全。
+// 每次重试独立分配执行批次，避免改动目录扫描进度。
 func Retry(ctx context.Context, taskID int64) error {
-	task, err := db.Default().ClaimScrape(ctx, taskID)
-	if err != nil {
-		return err
-	}
-	return runFile(ctx, task)
-}
-
-// ScrapeVideo starts a single file without requiring a prior directory scan.
-func ScrapeVideo(ctx context.Context, videoID, locationID int64) (int64, error) {
-	file, err := db.Default().ClaimVideoScrape(ctx, videoID, locationID, scanID())
-	if err != nil {
-		return 0, err
-	}
-	return file.ID, runFile(ctx, file)
-}
-
-func runFile(ctx context.Context, task models.JavScrapeFileTask) error {
 	batch, err := Start(ctx, 0, "retry", nil)
 	if err != nil {
 		return err
 	}
-	go func() { batch.Finish(batch.Run(&task)) }()
+	file, err := batch.store.ClaimScrape(ctx, taskID, batch.ID())
+	return batch.runFile(file, err)
+}
+
+func RetryDirectory(ctx context.Context, directoryID int64) (int, error) {
+	batch, err := Start(ctx, 0, "retry", nil)
+	if err != nil {
+		return 0, err
+	}
+	files, err := batch.store.ClaimDirectoryRetries(ctx, directoryID, batch.ID())
+	if err != nil || len(files) == 0 {
+		batch.Finish(err)
+		return 0, err
+	}
+	revision.Add(1)
+	go func() {
+		var workers sync.WaitGroup
+		queue := make(chan *models.JavScrapeFileTask)
+		for range min(len(files), cap(linkSlots)) {
+			workers.Go(func() {
+				for file := range queue {
+					batch.Run(file)
+				}
+			})
+		}
+		for index := range files {
+			queue <- &files[index]
+		}
+		close(queue)
+		workers.Wait()
+		batch.Finish(nil)
+	}()
+	return len(files), nil
+}
+
+// ScrapeVideo starts a single file without requiring a prior directory scan.
+func ScrapeVideo(ctx context.Context, videoID, locationID int64) (int64, error) {
+	batch, err := Start(ctx, 0, "retry", nil)
+	if err != nil {
+		return 0, err
+	}
+	file, err := batch.store.ClaimVideoScrape(ctx, videoID, locationID, batch.ID())
+	return file.ID, batch.runFile(file, err)
+}
+
+func (batch *Batch) runFile(file models.JavScrapeFileTask, err error) error {
+	if err != nil {
+		batch.Finish(err)
+		return err
+	}
+	revision.Add(1)
+	go func() { batch.Finish(batch.Run(&file)) }()
 	return nil
 }

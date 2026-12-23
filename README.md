@@ -78,10 +78,10 @@ curl -fsSL https://raw.githubusercontent.com/Solr159/JavBoss/main/scripts/instal
 
 点击下载对应系统的最新版发布包并解压：
 
-- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-windows-x86_64.zip)
-- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-linux-x86_64.zip)
-- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
-- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.2.1/javboss-v2.2.1-macos-arm64.zip)（适用于 M 芯片的 macOS）
+- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-windows-x86_64.zip)
+- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-linux-x86_64.zip)
+- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
+- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-macos-arm64.zip)（适用于 M 芯片的 macOS）
 
 也可以前往 [Releases](https://github.com/Solr159/JavBoss/releases) 页面查看所有版本。
 
@@ -146,19 +146,18 @@ Docker 部署下默认只能使用网页播放器，如需使用 MPV 可参考[C
 **注意事项：**
   - 能够正常访问外网是获取 JAV 数据的前提。
   - JavBoss 只会读取不会主动修改目录里的任何内容，请放心添加。
-  - 女优详情、厂商、系列等信息刚开始时缺失是正常现象，JavBoss 会在后台逐渐补齐（补齐速度：女优≈厂商>系列）。
+  - 女优详情信息和头像刚开始时缺失是正常现象，JavBoss 会在后台逐渐补齐。
 
 ## 目录扫描和 JAV 刮削说明
 
 **Q：一次完整的目录扫描会做什么？**
 
-A：遍历目录及其子目录，同步新增、变更和删除的视频文件记录，并根据番号关联或刮削 JAV 信息；同时按需安排视频封面截图生成和 JAV 封面下载，这些图片任务可能在扫描结束后继续执行。
+A：遍历目录及其子目录，同步新增、变更和删除的视频文件记录，自动生成视频截图，下载缺失的 JAV 封面，未刮削的视频会尝试刮削，已刮削的视频会检查是否有信息缺失并尝试补全。
 
 **Q：什么时候需要再次进行扫描？**
 
 A：新增、删除、移动、重命名或修改视频文件后，需要再次扫描以同步视频库；部分视频如果刮削失败，也可以再次扫描重试。启用自动扫描后可等待下一轮扫描，或点击 `手动扫描` 立即同步。
 
-**请注意一次扫描并不能保证所有可刮削的视频都被成功刮削，原因是每次扫描过程中每个视频只会尝试一次刮削，可能会因为网络抖动或者网站风控等原因导致部分请求失败，个人实测每次扫描约1%左右的视频会刮削失败，需要再扫描一次。**
 
 ## 如何升级版本
 

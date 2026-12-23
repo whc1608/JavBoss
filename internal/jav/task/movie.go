@@ -5,6 +5,8 @@ import (
 	"errors"
 	"sync"
 
+	"gorm.io/gorm"
+
 	"javboss/internal/db"
 	"javboss/internal/jav/scrape"
 	"javboss/internal/jav/scrape/cover"
@@ -86,6 +88,37 @@ func (batch *Batch) currentMovie(ctx context.Context, task *models.JavScrapeMovi
 	return movie, err
 }
 
+// 封面每轮单独检查。只复用已结束的补全步骤，避免沿用已经恢复的封面错误。
+func (work *movieSteps) reuseMetadata(task, previous *models.JavScrapeMovieTask) bool {
+	if previous.Finished == 0 || (previous.Status != "success" && previous.Status != "partial" && previous.Status != "failed") {
+		return false
+	}
+	// 补上发行日期后，原先因缺少日期而跳过的字段可以查询了。
+	if work.movie.ReleaseUnix > 0 {
+		for _, step := range previous.Steps {
+			if step.SkipReason == "undated" {
+				return false
+			}
+		}
+	}
+	reused := false
+	for _, step := range previous.Steps {
+		switch step.Name {
+		case "studio", "series", "series_studio", "idols":
+			step.Reused = true
+			task.Steps = append(task.Steps, step)
+			reused = true
+			if step.Status == "failed" {
+				work.partial = true
+			}
+		}
+	}
+	if reused && previous.Status == "failed" {
+		task.Status, task.Error = previous.Status, previous.Error
+	}
+	return reused
+}
+
 func (work *movieSteps) fillMetadata(ctx context.Context, task *models.JavScrapeMovieTask) error {
 	movie, err := work.batch.currentMovie(ctx, task)
 	if err != nil {
@@ -93,10 +126,19 @@ func (work *movieSteps) fillMetadata(ctx context.Context, task *models.JavScrape
 	}
 	work.movie = movie
 	task.Status = "running"
-	if err := work.runMetadata(ctx); err != nil {
-		return err
+	var previous models.JavScrapeMovieTask
+	if work.batch.SkipExistingEnrichment {
+		previous, err = work.batch.store.MovieTask(ctx, task.JavID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
 	}
-	if work.partial {
+	if !work.reuseMetadata(task, &previous) {
+		if err := work.runMetadata(ctx); err != nil {
+			return err
+		}
+	}
+	if work.partial && task.Status != "failed" {
 		task.Status = "partial"
 	}
 	return ctx.Err()
