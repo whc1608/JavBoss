@@ -78,10 +78,10 @@ curl -fsSL https://raw.githubusercontent.com/Solr159/JavBoss/main/scripts/instal
 
 点击下载对应系统的最新版发布包并解压：
 
-- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-windows-x86_64.zip)
-- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-linux-x86_64.zip)
-- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
-- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.2.2/javboss-v2.2.2-macos-arm64.zip)（适用于 M 芯片的 macOS）
+- [Windows](https://github.com/Solr159/JavBoss/releases/download/v2.2.3/javboss-v2.2.3-windows-x86_64.zip)
+- [Linux](https://github.com/Solr159/JavBoss/releases/download/v2.2.3/javboss-v2.2.3-linux-x86_64.zip)
+- [macOS-x86_64](https://github.com/Solr159/JavBoss/releases/download/v2.2.3/javboss-v2.2.3-macos-x86_64.zip)（适用于 Intel 芯片的 macOS）
+- [macOS-arm64](https://github.com/Solr159/JavBoss/releases/download/v2.2.3/javboss-v2.2.3-macos-arm64.zip)（适用于 M 芯片的 macOS）
 
 也可以前往 [Releases](https://github.com/Solr159/JavBoss/releases) 页面查看所有版本。
 
@@ -156,7 +156,7 @@ A：遍历目录及其子目录，同步新增、变更和删除的视频文件�
 
 **Q：什么时候需要再次进行扫描？**
 
-A：新增、删除、移动、重命名或修改视频文件后，需要再次扫描以同步视频库；部分视频如果刮削失败，也可以再次扫描重试。启用自动扫描后可等待下一轮扫描，或点击 `手动扫描` 立即同步。
+A：新增、删除、移动、重命名或修改视频文件后，需要再次扫描以同步视频库；部分视频如果刮削失败，也可以再次扫描重试。
 
 
 ## 如何升级版本
