@@ -118,7 +118,7 @@ if hint_text and hint_text ~= "" then
         hint.res_y = 720
         hint.res_x = math.floor(width * 720 / height + 0.5)
         local left = mp.get_property_number("video-margin-ratio-left", 0)
-        hint.data = string.format("{\\an7\\pos(%d,14)\\fn%s\\fs24\\bord1.5\\shad0\\q2}%s",
+        hint.data = string.format("{\\an7\\pos(%d,14)\\fn%s\\fs22\\bord1.5\\shad0\\q2}%s",
             math.floor(left * hint.res_x) + 16, sidebar_font, text)
         hint:update()
     end
@@ -199,7 +199,14 @@ local grid_top = 0
 local header_height, footer_height = opts.header_height, opts.footer_height
 local first, active = 1, 0
 local hovered_shot, follow_timer
+local mouse_in_sidebar = false
 local request_render
+
+local function set_hovered_shot(index)
+    if hovered_shot == index then return end
+    hovered_shot = index
+    mp.set_property_number("user-data/javboss/hovered-screenshot", index or 0)
+end
 
 local function remove_images(keep)
     for slot in pairs(drawn) do
@@ -210,23 +217,31 @@ local function remove_images(keep)
     end
 end
 
+-- mpv rounds the frame timestamp to milliseconds in %wT filenames.
+local function milliseconds(time)
+    return math.floor(time * 1000 + 0.5)
+end
+
 local function sync_time(time)
-    -- mpv rounds the frame timestamp to milliseconds in %wT filenames.
-    local millis = math.floor(time * 1000 + 0.5)
+    local millis = milliseconds(time)
     local lo, hi = 0, #shots
     while lo < hi do
         local mid = math.ceil((lo + hi) / 2)
-        local stamp = math.floor(shots[mid].time * 1000 + 0.5)
+        local stamp = milliseconds(shots[mid].time)
         if stamp <= millis then lo = mid else hi = mid - 1 end
     end
     if active ~= lo then
         active = lo
+        mp.set_property_number("user-data/javboss/current-screenshot", active)
         if shots_open and sidebar_visible then request_render() end
     end
 end
 
 local function jump_screenshot(forward)
     local index = active + (forward and 1 or -1)
+    while not forward and index > 0 and milliseconds(shots[index].time) == milliseconds(shots[active].time) do
+        index = index - 1
+    end
     if not shots[index] then
         mp.osd_message(forward and "没有下一张截图" or "没有上一张截图")
         return
@@ -290,6 +305,7 @@ local function draw_shots(parts, height, pane_width)
     local center = shots_left + math.floor(pane_width / 2)
     cells = {}
     if cell_width < 16 or #shots == 0 then
+        set_hovered_shot(nil)
         remove_images(0)
         if cell_width >= 16 then
             caption(parts, center, grid_top + math.floor(available / 2), "暂无截图 · " .. screenshot_hint, "AAAEB8", 15)
@@ -329,7 +345,7 @@ local function draw_shots(parts, height, pane_width)
             height = image_height,
         }
     end
-    hovered_shot = shot_at(get_mouse_position())
+    set_hovered_shot(mouse_in_sidebar and not dragging and shot_at(get_mouse_position()) or nil)
     for slot, cell in ipairs(cells) do
         draw_shot(parts, slot, cell)
     end
@@ -338,7 +354,8 @@ end
 
 local function hide_sidebar()
     remove_images(0)
-    dragging, click_armed, hovered_shot = false, false, nil
+    dragging, click_armed = false, false
+    set_hovered_shot(nil)
     if sidebar_visible then
         overlay:remove()
         for _, section in pairs(sections) do
@@ -428,6 +445,44 @@ local function measure_frame(width, height)
     frame_y = y - math.floor((screen_h - height) / 2)
 end
 
+-- Core Graphics reports global points from the top left. mpv geometry uses
+-- backing pixels relative to the visible frame of the window's screen.
+local function darwin_position(scale)
+    local script = [[
+        ObjC.import("AppKit")
+        ObjC.import("CoreGraphics")
+        function run(args) {
+            const windows = ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1, 0))
+            const screens = $.NSScreen.screens
+            const top = screens.firstObject.frame.size.height
+            let best = 0, position = ""
+            for (let i = 0; i < windows.count; i++) {
+                const win = windows.objectAtIndex(i)
+                if (win.objectForKey("kCGWindowOwnerPID").intValue !== Number(args[0]) ||
+                    win.objectForKey("kCGWindowLayer").intValue !== 0) continue
+                const box = ObjC.deepUnwrap(win.objectForKey("kCGWindowBounds"))
+                for (let index = 0; index < screens.count; index++) {
+                    const frame = screens.objectAtIndex(index).visibleFrame
+                    const x = box.X - frame.origin.x
+                    const y = box.Y - (top - frame.origin.y - frame.size.height)
+                    const width = Math.min(x + box.Width, frame.size.width) - Math.max(x, 0)
+                    const height = Math.min(y + box.Height, frame.size.height) - Math.max(y, 0)
+                    if (width > 0 && height > 0 && width * height > best) {
+                        best = width * height
+                        position = x + " " + y
+                    }
+                }
+            }
+            return position
+        }
+    ]]
+    local result = mp.command_native({name = "subprocess", capture_stdout = true, playback_only = false,
+        args = {"/usr/bin/osascript", "-l", "JavaScript", "-e", script, mp.get_property("pid")}})
+    if not result or result.status ~= 0 then return end
+    local x, y = result.stdout:match("([%d.-]+) ([%d.-]+)")
+    if x and y then return math.floor(x * scale + 0.5), math.floor(y * scale + 0.5) end
+end
+
 local function resize_windows(id, dx, dw)
     local ffi = require "ffi"
     ffi.cdef[[
@@ -444,7 +499,7 @@ local function resize_windows(id, dx, dw)
 end
 
 local panel_pixels, left_pixels, video_x = 0, 0, nil
-local function fit_window(pixels, left, width, height)
+local function fit_window(pixels, left, width, height, dpi_scale)
     local platform = mp.get_property("platform")
     if pixels == panel_pixels and left == left_pixels then
         if platform == "linux" and frame_x == nil and not mp.get_property_native("fullscreen")
@@ -476,19 +531,22 @@ local function fit_window(pixels, left, width, height)
     local size = string.format("%dx%d", width + pixels - previous, height)
     local dx = left_pixels - left
     panel_pixels, left_pixels = pixels, left
-    -- A right-only toggle must preserve the current window position, including
-    -- any move made by the window manager since the last geometry change.
-    if dx == 0 then
+    local current_x, current_y
+    if platform == "darwin" then
+        current_x, current_y = darwin_position(dpi_scale)
+    end
+    if dx == 0 and not current_x then
         mp.set_property("geometry", size)
         return
     end
 
-    -- TODO(macOS): Read the current window frame before toggling the playlist
-    -- so the video stays in place after the user moves the window.
     -- TODO(native Wayland): Investigate whether the compositor can keep the
     -- right edge fixed when the playlist changes the window width.
     local x, y = video_x - left, "50%"
-    if platform == "linux" then
+    if current_x then
+        x, y = current_x + dx, current_y
+        video_x = x + left
+    elseif platform == "linux" then
         if frame_x then
             local current_x, current_y = x11_position()
             if current_x and current_y then
@@ -613,7 +671,7 @@ local function render()
     local previous_visible_rows = visible_rows
     local requested_width, requested_left = layout_sections(count, width, height)
     fit_window(math.floor(requested_width * dpi_scale + 0.5),
-        math.floor(requested_left * dpi_scale + 0.5), pixel_width, pixel_height)
+        math.floor(requested_left * dpi_scale + 0.5), pixel_width, pixel_height, dpi_scale)
     if not list_open and not shots_open then
         hide_sidebar()
         return
@@ -679,6 +737,7 @@ local function render()
         draw_edge(parts, "shots", shots_left, width)
     else
         cells = {}
+        set_hovered_shot(nil)
         remove_images(0)
     end
     overlay.res_x = width
@@ -796,13 +855,15 @@ end
 
 local function cancel_drag()
     local was_active = dragging or handle_hovered or hovered_shot
-    hovered_shot, handle_hovered, handle_mouse_y = nil, nil, nil
+    mouse_in_sidebar = false
+    handle_hovered, handle_mouse_y = nil, nil
     dragging, click_armed = false, false
     if sidebar_visible then update_interaction_area() end
     if was_active then request_render() end
 end
 
 local function handle_mouse_move()
+    mouse_in_sidebar = true
     local x, y = get_mouse_position()
     if dragging and x then
         handle_mouse_y = y
@@ -813,7 +874,7 @@ local function handle_mouse_move()
     local shot = shots_open and shot_at(x, y) or nil
     local handle = resize_handle(x)
     if hovered_shot ~= shot or handle ~= handle_hovered or (handle and handle_mouse_y ~= y) then
-        hovered_shot, handle_hovered, handle_mouse_y = shot, handle, y
+        handle_hovered, handle_mouse_y = handle, y
         request_render()
     end
 end
@@ -867,6 +928,9 @@ mp.register_script_message("javboss-shots", function(id, version, data)
     cells = {}
     revision, requested = version, nil
     shots, thumbnails = utils.parse_json(data) or {}, {}
+    local times = {}
+    for index, shot in ipairs(shots) do times[index] = shot.time end
+    mp.set_property_native("user-data/javboss/screenshot-times", times)
     sync_time(mp.get_property_number("time-pos", 0))
     request_render()
 end)
@@ -885,15 +949,44 @@ end)
 mp.register_event("start-file", function()
     shots, thumbnails, revision, requested = {}, {}, nil, nil
     cells = {}
-    first, active, following, hovered_shot = 1, 0, true, nil
+    first, active, following = 1, 0, true
+    set_hovered_shot(nil)
+    mp.set_property_native("user-data/javboss/screenshot-times", {})
+    mp.set_property_number("user-data/javboss/current-screenshot", active)
     remove_images(0)
     request_render()
+end)
+
+local shot_notice = mp.create_osd_overlay("ass-events")
+local shot_notice_timer
+mp.register_script_message("take-screenshot", function(mode)
+    mp.command_native_async({"no-osd", "screenshot", mode or "subtitles"}, function(success, _, err)
+        if not success then
+            shot_notice:remove()
+            mp.osd_message("截图失败")
+            mp.msg.error(err)
+            return
+        end
+        local width, height = mp.get_osd_size()
+        if not height or height <= 0 or not width or width <= 0 then return end
+        shot_notice.res_y = 720
+        shot_notice.res_x = math.floor(width * 720 / height + 0.5)
+        local left = mp.get_property_number("video-margin-ratio-left", 0)
+        local margins = mp.get_property_native("user-data/osc/margins", {})
+        local bottom = math.max(margins.b or 0, mp.get_property_number("video-margin-ratio-bottom", 0))
+        shot_notice.data = string.format("{\\an1\\pos(%d,%d)\\fn%s\\fs24\\bord1.5\\shad0}截图成功",
+            math.floor(left * shot_notice.res_x) + 16, math.floor((1 - bottom) * 720) - 14, sidebar_font)
+        shot_notice:update()
+        if shot_notice_timer then shot_notice_timer:kill() end
+        shot_notice_timer = mp.add_timeout(mp.get_property_number("osd-duration", 1000) / 1000,
+            function() shot_notice:remove() end)
+    end)
 end)
 
 mp.observe_property("input-bindings", "native", function(_, bindings)
     local hint = "使用截图快捷键添加"
     for _, binding in ipairs(bindings or {}) do
-        if binding.cmd == "screenshot" and binding.is_weak == false then
+        if binding.cmd == "script-message-to playlist_sidebar take-screenshot" and binding.is_weak == false then
             hint = "按 " .. binding.key .. " 键截图"
             break
         end

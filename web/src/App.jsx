@@ -35,6 +35,7 @@ import VideoRoute from '@/routes/VideoRoute'
 import JavDetailRoute from '@/features/jav/components/JavDetailRoute'
 import JavStudioDetailModal from '@/features/jav/components/JavStudioDetailModal'
 import DownloadView from '@/features/downloads/components/DownloadView'
+import JavFilterPresetMenu from '@/features/jav/components/JavFilterPresetMenu'
 import JavQueryEditorModal from '@/features/jav/components/JavQueryEditorModal'
 import { configFlag } from '@/utils/config'
 import VideoScreenshotsModal from '@/features/video/components/VideoScreenshotsModal'
@@ -85,14 +86,13 @@ export default function App() {
     javSoloOnly,
     javActorCounts,
     javMovieType,
-    javFavoriteRatingEnabled,
-    javFavoriteRatingMin,
-    javFavoriteRatingMax,
+    javFavoriteRatings,
     javFavoriteGroupId,
     javListIncludeLocal,
     setJavListIncludeLocal,
     javItems,
     loadJavTags,
+    idolSoloOnly,
     idolProfileFilters,
     studioMovieType,
     favoriteGroupsByType,
@@ -134,14 +134,13 @@ export default function App() {
       javSoloOnly: s.javSoloOnly,
       javActorCounts: s.javActorCounts,
       javMovieType: s.javMovieType,
-      javFavoriteRatingEnabled: s.javFavoriteRatingEnabled,
-      javFavoriteRatingMin: s.javFavoriteRatingMin,
-      javFavoriteRatingMax: s.javFavoriteRatingMax,
+      javFavoriteRatings: s.javFavoriteRatings,
       javFavoriteGroupId: s.javFavoriteGroupId,
       javListIncludeLocal: s.javListIncludeLocal,
       setJavListIncludeLocal: s.setJavListIncludeLocal,
       javItems: s.javItems,
       loadJavTags: s.loadJavTags,
+      idolSoloOnly: s.idolSoloOnly,
       idolProfileFilters: s.idolProfileFilters,
       studioMovieType: s.studioMovieType,
       favoriteGroupsByType: s.favoriteGroupsByType,
@@ -151,6 +150,7 @@ export default function App() {
     }))
   )
 
+  const [galleryRevision, setGalleryRevision] = useState(0)
   const [tagModalOpen, setTagModalOpen] = useState(false)
   const [tagModalApplyMode, setTagModalApplyMode] = useState('replace')
 
@@ -239,14 +239,14 @@ export default function App() {
     javSearchHref,
     handleJavRandomClick,
     handleVideoRandomClick,
-    handleFavoriteRatingEnabledChange,
-    handleFavoriteRatingRangeChange,
+    handleFavoriteRatingsChange,
     handleIdolProfileFilterChange,
     activeFilterItems,
     handleClearActiveFilters,
     submitSearch,
     submitJavSearch,
     handleApplyJavQuery,
+    handleApplyJavPreset,
   } = useLibraryFilters({
     saveScrollBeforeUrlStateChange,
     setSearchInput,
@@ -308,7 +308,8 @@ export default function App() {
     closeOnlineVerification,
     playerStartTime,
     screenshotsVideo,
-    setScreenshotsVideo,
+    closeScreenshots,
+    screenshotsAnchor,
     screenshotsAllowSetCover,
     javVideoChoices,
     locationPickerItem,
@@ -336,7 +337,6 @@ export default function App() {
     handleJavRevealFile,
     openVideoScreenshots,
     openJavScreenshots,
-    handleJavOpenScreenshots,
     handleSelectJavVideo,
     handleSelectVideoLocation,
     javVideoPickerTitle,
@@ -531,7 +531,7 @@ export default function App() {
     onPrefetchTrailer: prefetchJavTrailer,
     onOpenFile: handleJavOpenFile,
     openFileLabel: alternatePlayerLabel,
-    onOpenScreenshots: handleJavOpenScreenshots,
+    onManageVideoPlayAtTime: playVideoFromTime,
     onManageVideoPlay: handleOpenPlayer,
     onManageVideoOpenFile: handleOpenAlternatePlayer,
     onManageVideoRevealFile: handleRevealVideoFile,
@@ -635,7 +635,7 @@ export default function App() {
             soloOnly: false,
             actorCounts: [],
             movieType: javTab === 'studio' ? studioMovieType : '',
-            favoriteRatingEnabled: false,
+            favoriteRatings: [],
             idolProfileFilters: createDefaultIdolProfileFilters(),
             favoriteGroupId: targetGroupId,
             random: false,
@@ -647,9 +647,12 @@ export default function App() {
         favoriteGroupsLoading={activeFavoriteGroupsLoading}
         favoriteGroupsError={activeFavoriteGroupsError}
         favoriteManagerOpen={idolFavoriteManageOpen}
-        favoriteRatingEnabled={javFavoriteRatingEnabled}
-        favoriteRatingMin={javFavoriteRatingMin}
-        favoriteRatingMax={javFavoriteRatingMax}
+        favoriteRatings={javFavoriteRatings}
+        idolSoloOnly={idolSoloOnly}
+        onIdolSoloOnlyChange={(checked) => {
+          saveScrollBeforeUrlStateChange()
+          useStore.getState().setIdolSoloOnly(checked)
+        }}
         idolProfileFilters={idolProfileFilters}
         studioMovieType={studioMovieType}
         onStudioMovieTypeChange={(value) => {
@@ -658,9 +661,19 @@ export default function App() {
           useStore.getState().updateQuery({ studioMovieType: value, studioPage: 1 })
         }}
         filterItems={activeFilterItems}
+        filterPresets={
+          isJavMode && javTab === 'list' ? (
+            <JavFilterPresetMenu
+              key={currentRoute}
+              filterItems={activeFilterItems}
+              buildUrl={buildResetJavUrl}
+              onApply={handleApplyJavPreset}
+            />
+          ) : null
+        }
         hasActiveControlFilter={
           isJavMode &&
-          ((javTab === 'list' && javFavoriteRatingEnabled) ||
+          ((javTab === 'list' && javFavoriteRatings.length > 0) ||
             (javTab === 'idol' &&
               (Boolean(String(javSearchTerm || '').trim()) ||
                 Object.values(normalizeIdolProfileFilters(idolProfileFilters)).some(
@@ -675,8 +688,7 @@ export default function App() {
         onFavoriteGroupSelect={(groupId) =>
           handleFavoriteGroupSelect(activeFavoriteEntityType, groupId)
         }
-        onFavoriteRatingEnabledChange={handleFavoriteRatingEnabledChange}
-        onFavoriteRatingRangeChange={handleFavoriteRatingRangeChange}
+        onFavoriteRatingsChange={handleFavoriteRatingsChange}
         onIdolProfileFilterChange={handleIdolProfileFilterChange}
         onHome={handleHomeClick}
         onOpenFavoriteGroups={() =>
@@ -781,7 +793,6 @@ export default function App() {
             key={javDetailId}
             {...javCardActions}
             onRevealFile={handleJavRevealFile}
-            onManageVideoPlayAtTime={playVideoFromTime}
             itemId={javDetailId}
             initialItem={javDetailItem}
             onLoaded={cacheJavDetail}
@@ -854,16 +865,16 @@ export default function App() {
         preferChineseName={configFlag(config?.jav_idol_prefer_chinese_name)}
         showSimplifiedTags={configFlag(config?.jav_tag_show_simplified)}
         favoriteGroupId={javFavoriteGroupId}
-        favoriteRatingEnabled={javFavoriteRatingEnabled}
-        favoriteRatingMin={javFavoriteRatingMin}
-        favoriteRatingMax={javFavoriteRatingMax}
+        favoriteRatings={javFavoriteRatings}
       />
 
       <VideoScreenshotsModal
+        refreshKey={galleryRevision}
         video={screenshotsVideo}
+        anchor={screenshotsAnchor}
         playerHotkeys={config?.player_hotkeys}
         allowSetCover={screenshotsAllowSetCover}
-        onClose={() => setScreenshotsVideo(null)}
+        onClose={closeScreenshots}
         onPlayAtTime={playVideoFromTime}
       />
 
@@ -873,11 +884,14 @@ export default function App() {
         playlist={playerPlaylist}
         currentIndex={playerIndex}
         onSelectVideo={selectPlayerVideo}
+        onScreenshotDeleted={(id) => {
+          if (screenshotsVideo?.id === id) setGalleryRevision((value) => value + 1)
+        }}
         startTime={playerStartTime}
         resumePlayback={configFlag(config?.browser_player_resume_playback, true)}
         subtitleEnabled={configFlag(config?.subtitle_auto_download)}
         hotkeys={config?.player_hotkeys}
-        showHotkeyHint={configFlag(config?.browser_player_show_hotkey_hint, true)}
+        showHotkeyHint={configFlag(config?.browser_player_show_hotkey_hint_v2, true)}
         onClose={closePlayerWithTrailerCancel}
         onPlayTrailer={(video) => {
           const javItem = useStore

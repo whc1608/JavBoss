@@ -1,6 +1,8 @@
 // Query-only value. Zero means confirmed no series, null clears the filter.
 export const UNKNOWN_SERIES_ID = -1
 
+export const JAV_FAVORITE_RATINGS = [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]
+
 export const JAV_PROVIDER_UNKNOWN = 0
 export const JAV_PROVIDER_JAVBUS = 1
 export const JAV_PROVIDER_JAVDATABASE = 2
@@ -25,6 +27,15 @@ export const JAV_SORT_OPTIONS = [
     label: ['番号', 'Code'],
     asc: ['A-Z', 'A-Z'],
     desc: ['Z-A', 'Z-A'],
+  },
+  {
+    base: 'video_count',
+    defaultValue: 'video_count',
+    ascValue: 'video_count_asc',
+    descValue: 'video_count',
+    label: ['关联视频', 'Video count'],
+    asc: ['少→多', 'low→high'],
+    desc: ['多→少', 'high→low'],
   },
   {
     base: 'duration',
@@ -236,6 +247,7 @@ export function normalizeJavSort(sort, fallback = 'recent') {
   return normalizeFromOptions(sort, fallback, javSortMap, {
     recent_desc: 'recent',
     code_asc: 'code',
+    video_count_desc: 'video_count',
     duration_desc: 'duration',
     release_desc: 'release',
     watched_desc: 'watched',
@@ -311,7 +323,7 @@ export function activeJavSortFilters(state) {
       : state?.javSoloOnly
   )
     active.push('solo')
-  if (state?.javFavoriteRatingEnabled) active.push('favorite_rating')
+  if (state?.javFavoriteRatings?.length) active.push('favorite_rating')
   if (Number(state?.javFavoriteGroupId) > 0) active.push('favorite_group')
   return active
 }

@@ -144,10 +144,9 @@ func TestSupportedProviders(t *testing.T) {
 		method string
 		want   []string
 	}{
-		{"LookupActressByCode", []string{"javdatabase"}},
-		// 本地保留了 javdb 的 actress 按名字查询，上游新增了 jphoo/airav/avbase/freejavbt/r18dev，
-		// 两份列表取并集。
-		{"LookupActressByJapaneseName", []string{"javdb", "javmodel", "minnanoav", "avwiki"}},
+		{"LookupActressByCode", []string{"javdatabase", "avbase"}},
+		// 本地保留了 javdb 的 actress 按名字查询，上游新增了 avbase，两份列表取并集。
+		{"LookupActressByJapaneseName", []string{"javdb", "javmodel", "minnanoav", "avwiki", "avbase"}},
 		{"LookupJavByCode", []string{"javbus", "javdatabase", "javdb", "javdb-api", "avmoo", "avsox", "javmenu", "theporndb", "jphoo", "airav", "avbase", "freejavbt", "r18dev"}},
 	} {
 		t.Run(tc.method, func(t *testing.T) {

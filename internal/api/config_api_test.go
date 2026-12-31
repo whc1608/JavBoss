@@ -256,7 +256,7 @@ func TestUpdateConfigPersistsJavSortRules(t *testing.T) {
 	deps.bindDatabase(t)
 	router := gin.New()
 	router.PATCH("/config", updateConfig)
-	body := []byte(`{"jav_sort_rules":{"version":1,"rules":[{"id":"idol","enabled":true,"mode":"all","active":["idol"],"sort":"release"},{"id":"search-or-tag","enabled":true,"mode":"any","active":["search","tag"],"sort":"code"}]}}`)
+	body := []byte(`{"jav_sort":"video_count","jav_sort_rules":{"version":1,"rules":[{"id":"idol","enabled":true,"mode":"all","active":["idol"],"sort":"release"},{"id":"search-or-tag","enabled":true,"mode":"any","active":["search","tag"],"sort":"video_count_asc"}]}}`)
 	req := httptest.NewRequest(http.MethodPatch, "/config", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -269,7 +269,10 @@ func TestUpdateConfigPersistsJavSortRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list config: %v", err)
 	}
-	want := `{"version":1,"rules":[{"id":"idol","enabled":true,"mode":"all","active":["idol"],"sort":"release"},{"id":"search-or-tag","enabled":true,"mode":"any","active":["search","tag"],"sort":"code"}]}`
+	want := `{"version":1,"rules":[{"id":"idol","enabled":true,"mode":"all","active":["idol"],"sort":"release"},{"id":"search-or-tag","enabled":true,"mode":"any","active":["search","tag"],"sort":"video_count_asc"}]}`
+	if got["jav_sort"] != "video_count" {
+		t.Fatalf("jav_sort = %q, want video_count", got["jav_sort"])
+	}
 	if got["jav_sort_rules"] != want {
 		t.Fatalf("jav_sort_rules = %q, want %q", got["jav_sort_rules"], want)
 	}
@@ -340,7 +343,7 @@ func TestUpdateConfigAcceptsBrowserPlayerAndLANAccess(t *testing.T) {
 	req := httptest.NewRequest(
 		http.MethodPatch,
 		"/config",
-		bytes.NewReader([]byte(`{"default_player":"browser","allow_lan_access":true,"browser_player_show_hotkey_hint":false}`)),
+		bytes.NewReader([]byte(`{"default_player":"browser","allow_lan_access":true,"browser_player_show_hotkey_hint_v2":false}`)),
 	)
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
@@ -359,10 +362,10 @@ func TestUpdateConfigAcceptsBrowserPlayerAndLANAccess(t *testing.T) {
 	if got["allow_lan_access"] != "true" {
 		t.Fatalf("allow_lan_access = %q, want true", got["allow_lan_access"])
 	}
-	if got["browser_player_show_hotkey_hint"] != "false" {
+	if got["browser_player_show_hotkey_hint_v2"] != "false" {
 		t.Fatalf(
-			"browser_player_show_hotkey_hint = %q, want false",
-			got["browser_player_show_hotkey_hint"],
+			"browser_player_show_hotkey_hint_v2 = %q, want false",
+			got["browser_player_show_hotkey_hint_v2"],
 		)
 	}
 }
@@ -421,6 +424,50 @@ func TestDisplayConfigPersists(t *testing.T) {
 				t.Fatalf("%s=%q, want %s; err=%v", key, cfg[key], value, err)
 			}
 		}
+	}
+}
+
+func TestUpdateConfigPersistsPlayerPanelHotkeysAndTitleBar(t *testing.T) {
+	deps := newTestDependencies()
+	gin.SetMode(gin.TestMode)
+	database, err := dbpkg.Open(filepath.Join(t.TempDir(), "config.db"))
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	sqlDB, err := database.DB()
+	if err != nil {
+		t.Fatalf("database handle: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	deps.database = database
+	deps.bindDatabase(t)
+	router := gin.New()
+	router.PATCH("/config", updateConfig)
+	body := []byte(`{"player_hide_title_bar":true,"player_hotkeys":[
+		{"key":"j","action":"toggle-playlist","amount":5},
+		{"key":"k","action":"toggle-screenshots"},
+		{"key":"n","action":"previous-screenshot"},
+		{"key":"m","action":"next-screenshot"}
+	]}`)
+	req := httptest.NewRequest(http.MethodPatch, "/config", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, req)
+	if response.Code != http.StatusOK {
+		t.Fatalf("update config status = %d, want %d; body=%s", response.Code, http.StatusOK, response.Body.String())
+	}
+
+	got, err := dbpkg.Default().ListConfig(context.Background())
+	if err != nil {
+		t.Fatalf("list config: %v", err)
+	}
+	if got["player_hide_title_bar"] != "true" {
+		t.Fatalf("player_hide_title_bar = %q, want true", got["player_hide_title_bar"])
+	}
+	want := `[{"key":"j","action":"toggle-playlist","amount":0},{"key":"k","action":"toggle-screenshots","amount":0},{"key":"n","action":"previous-screenshot","amount":0},{"key":"m","action":"next-screenshot","amount":0}]`
+	if got["player_hotkeys"] != want {
+		t.Fatalf("player_hotkeys = %q, want %q", got["player_hotkeys"], want)
 	}
 }
 

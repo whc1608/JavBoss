@@ -9,9 +9,7 @@ export function javBulkQuery(state, sort) {
     soloOnly: state.javSoloOnly,
     actorCounts: state.javActorCounts,
     movieType: state.javMovieType,
-    favoriteRatingEnabled: state.javFavoriteRatingEnabled,
-    favoriteRatingMin: state.javFavoriteRatingMin,
-    favoriteRatingMax: state.javFavoriteRatingMax,
+    favoriteRatings: state.javFavoriteRatings,
     favoriteGroupId: state.javFavoriteGroupId,
     // 主列表读自己的作用域；推荐面板有独立开关，互不影响。
     includeLocal: state.javListIncludeLocal !== false,

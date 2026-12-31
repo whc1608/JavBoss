@@ -10,7 +10,7 @@ import (
 )
 
 // Accept patterns like "ipx-633", "ipx633", "ipx633_ch", "ipx-714c" (letter suffix ignored).
-var CodeRe = regexp.MustCompile(`(?i)([a-z]{2,6})[-_ ]?(\d{2,5})([a-z]{0,2})`)
+var CodeRe = regexp.MustCompile(`(?i)(3dsvr|[a-z]{2,6})[-_ ]?(\d{2,5})([a-z]{0,2})`)
 
 var (
 	fc2PPVCodeRe                = regexp.MustCompile(`(?i)(^|[^a-z0-9])fc2[-_ ]*ppv[-_ ]*([0-9]+)`)
@@ -155,8 +155,7 @@ func extractCensoredCodesFromName(base string) []string {
 			continue
 		}
 		suffix := strings.ToUpper(strings.TrimSpace(m[3]))
-		number := normalizeNumber(m[2])
-		base := fmt.Sprintf("%s-%s", strings.ToUpper(m[1]), number)
+		base := formatCensoredCode(m[1], m[2])
 		appendUniqueCode(&out, seen, base)
 		if suffix != "" {
 			appendUniqueCode(&out, seen, base+suffix)
@@ -167,8 +166,7 @@ func extractCensoredCodesFromName(base string) []string {
 			continue
 		}
 		suffix := strings.ToUpper(strings.TrimSpace(m[4]))
-		number := normalizeNumber(m[3])
-		base := fmt.Sprintf("%s-%s", strings.ToUpper(m[2]), number)
+		base := formatCensoredCode(m[2], m[3])
 		appendUniqueCode(&out, seen, base)
 		if suffix != "" {
 			appendUniqueCode(&out, seen, base+suffix)
@@ -195,14 +193,12 @@ func appendUniqueCode(out *[]string, seen map[string]struct{}, code string) {
 	*out = append(*out, code)
 }
 
-// normalizeNumber trims leading zeros but keeps at least three digits (padding back if needed).
-func normalizeNumber(num string) string {
-	num = strings.TrimLeft(num, "0")
-	if len(num) == 0 {
-		num = "0"
+// 3DSVR uses four digits. Other prefixes retain the usual three-digit minimum.
+func formatCensoredCode(prefix, number string) string {
+	prefix = strings.ToUpper(prefix)
+	width := 3
+	if prefix == "3DSVR" {
+		width = 4
 	}
-	if len(num) < 3 {
-		num = fmt.Sprintf("%0*s", 3, num)
-	}
-	return strings.ToUpper(num)
+	return fmt.Sprintf("%s-%0*s", prefix, width, strings.TrimLeft(number, "0"))
 }

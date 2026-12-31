@@ -3,7 +3,6 @@ package enrichment
 import (
 	"context"
 	"errors"
-	"math/rand"
 	"strings"
 	"time"
 	"unicode"
@@ -11,91 +10,123 @@ import (
 	"javboss/internal/common/logging"
 	"javboss/internal/db"
 	"javboss/internal/jav/scrape"
+	"javboss/internal/jav/task"
 	"javboss/internal/util"
 )
 
-// StartIdolProfileEnrichment periodically fills missing JAV idol profile fields.
-func StartIdolProfileEnrichment(ctx context.Context, interval time.Duration) {
-	startPeriodicJob(ctx, interval, "idol profile", EnrichIdolProfiles)
+var errProfileDeferred = errors.New("profile lookup deferred during movie work")
+
+type idolProfileRetry struct {
+	at            time.Time
+	retryWhenIdle bool
 }
 
-// EnrichIdolProfiles fills missing profile fields on jav_idol rows.
-// For each idol, it tries to find a solo work code, queries AV Wiki, JavDatabase, and JavModel
-// concurrently, merges details in that priority order, normalizes Chinese names, and writes the
-// completed profile fields back to the database.
-func EnrichIdolProfiles(ctx context.Context) error {
+func (retry idolProfileRetry) ready(now time.Time, scraping bool) bool {
+	return !now.Before(retry.at) || (retry.retryWhenIdle && !scraping)
+}
+
+func nextProfileRetry(now time.Time, results []idolActressLookupResult, deferred bool) idolProfileRetry {
+	retry := idolProfileRetry{at: now.Add(24 * time.Hour), retryWhenIdle: deferred}
+	for _, result := range results {
+		switch {
+		case errors.Is(result.err, errProfileDeferred):
+			retry.retryWhenIdle = true
+		case result.err != nil && !errors.Is(result.err, scrape.ErrNotFound):
+			retry.at = now.Add(time.Hour)
+		}
+	}
+	return retry
+}
+
+type idolProfileJob struct {
+	retries map[int64]idolProfileRetry
+}
+
+// StartIdolProfileEnrichment periodically fills missing JAV idol profile fields.
+func StartIdolProfileEnrichment(ctx context.Context, interval time.Duration) {
+	job := &idolProfileJob{}
+	startPeriodicJob(ctx, interval, "idol profile", job.run)
+}
+
+func (job *idolProfileJob) run(ctx context.Context) error {
 	idols, err := db.Default().ListIdolsMissingProfile(ctx)
 	if err != nil {
 		return err
 	}
-	rand.New(rand.NewSource(time.Now().UnixNano())).Shuffle(len(idols), func(i, j int) {
-		idols[i], idols[j] = idols[j], idols[i]
-	})
-	logging.Info("found %d idols missing profile info", len(idols))
+	// Retain cooldowns only while the idol remains in the queue.
+	retries := make(map[int64]idolProfileRetry, len(idols))
+	for _, idol := range idols {
+		if retry, ok := job.retries[idol.ID]; ok {
+			retries[idol.ID] = retry
+		}
+	}
+	job.retries = retries
+	attempted := 0
 	for _, idol := range idols {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		scraping := task.HasActiveMovieWork()
+		if !job.retries[idol.ID].ready(time.Now(), scraping) {
+			continue
+		}
+		providers := idolProfileProviders(idol, scraping)
+		if len(providers) == 0 {
+			// Only group performers remain. Retry them on the next scheduled run.
+			break
+		}
+		attempted++
+		hasSoloWork := idol.CoverCode != ""
+		deferred := scraping && !onlyMissingChineseName(idol)
+
+		var code string
 		names := idolLookupNames(idol.Name, idol.Aliases)
-		var (
-			javDatabaseInfo *scrape.ActressInfo
-			avWikiInfo      *scrape.ActressInfo
-			javModelInfo    *scrape.ActressInfo
-			javDBInfo       *scrape.ActressInfo
-			code            string
-		)
-		code, err = db.Default().FindIdolSoloCode(ctx, idol.ID)
-		if err != nil {
-			logging.Error("find solo code failed idol=%s err=%v", idol.Name, err)
-		}
-
-		var javDatabaseLookup idolActressLookup
-		if code != "" {
-			javDatabaseLookup = func() (*scrape.ActressInfo, error) {
-				return scrape.LookupActressByCode(ctx, code, scrape.ProviderJavDatabase)
-			}
-		}
-
-		// 上游把单名字查询改成按 names 逐个重试；本地保留 JavDB 这一路，
-		// 所以这里用 lookupByName 统一包一层再传给并发表。
-		lookupByName := func(provider scrape.Provider) idolActressLookup {
-			return func() (*scrape.ActressInfo, error) {
-				for _, name := range names {
-					info, err := scrape.LookupActressByJapaneseName(ctx, name, provider)
-					if !errors.Is(err, scrape.ErrNotFound) {
-						return info, err
+		// Results retain this priority regardless of request completion order.
+		lookups := make([]idolActressLookup, len(providers))
+		for index, provider := range providers {
+			switch provider {
+			case scrape.ProviderJavDatabase:
+				var codeErr error
+				code, codeErr = db.Default().FindIdolSoloCode(ctx, idol.ID)
+				lookups[index] = func() (*scrape.ActressInfo, error) {
+					if codeErr != nil || code == "" {
+						return nil, codeErr
 					}
+					return scrape.LookupActressByCode(ctx, code, provider)
 				}
-				return nil, scrape.ErrNotFound
+			case scrape.ProviderAVBase, scrape.ProviderAVWiki, scrape.ProviderJavModel, scrape.ProviderJavDB:
+				lookups[index] = func() (*scrape.ActressInfo, error) {
+					for _, name := range names {
+						if (!hasSoloWork || provider == scrape.ProviderAVBase) && task.HasActiveMovieWork() {
+							return nil, errProfileDeferred
+						}
+						info, err := scrape.LookupActressByJapaneseName(ctx, name, provider)
+						if !errors.Is(err, scrape.ErrNotFound) {
+							return info, err
+						}
+					}
+					return nil, scrape.ErrNotFound
+				}
 			}
 		}
-
-		var avWikiLookup, javModelLookup, javDBLookup idolActressLookup
-		if len(names) > 0 {
-			avWikiLookup = lookupByName(scrape.ProviderAVWiki)
-			javModelLookup = lookupByName(scrape.ProviderJavModel)
-			javDBLookup = lookupByName(scrape.ProviderJavDB)
+		var infos []*scrape.ActressInfo
+		results := lookupActressProfilesConcurrently(lookups...)
+		for index, result := range results {
+			if result.err != nil {
+				if !errors.Is(result.err, errProfileDeferred) && !errors.Is(result.err, scrape.ErrNotFound) {
+					logging.Error("lookup actress (%s) failed idol=%d name=%s code=%s err=%v", providers[index], idol.ID, idol.Name, code, result.err)
+				}
+				continue
+			}
+			infos = append(infos, result.info)
 		}
-
-		lookupResults := lookupActressProfilesConcurrently(avWikiLookup, javDatabaseLookup, javModelLookup, javDBLookup)
-		avWikiInfo = lookupResults[0].info
-		javDatabaseInfo = lookupResults[1].info
-		javModelInfo = lookupResults[2].info
-		javDBInfo = lookupResults[3].info
-		if lookupErr := lookupResults[0].err; lookupErr != nil && !errors.Is(lookupErr, scrape.ErrNotFound) {
-			logging.Error("lookup actress (avwiki) failed idol=%d name=%s err=%v", idol.ID, idol.Name, lookupErr)
+		if !hasSoloWork && task.HasActiveMovieWork() {
+			// Scraping started during the lookups. Defer the write to the next idle run.
+			break
 		}
-		if lookupErr := lookupResults[1].err; lookupErr != nil && !errors.Is(lookupErr, scrape.ErrNotFound) {
-			logging.Error("lookup actress (javdatabase) failed idol=%s code=%s err=%v", idol.Name, code, lookupErr)
-		}
-		if lookupErr := lookupResults[2].err; lookupErr != nil && !errors.Is(lookupErr, scrape.ErrNotFound) {
-			logging.Error("lookup actress (javmodel) failed idol=%d name=%s err=%v", idol.ID, idol.Name, lookupErr)
-		}
-		if lookupErr := lookupResults[3].err; lookupErr != nil && !errors.Is(lookupErr, scrape.ErrNotFound) {
-			logging.Error("lookup actress (javdb) failed idol=%d name=%s err=%v", idol.ID, idol.Name, lookupErr)
-		}
-
-		info := mergeActressInfosByPriority(avWikiInfo, javDatabaseInfo, javModelInfo, javDBInfo)
+		retry := nextProfileRetry(time.Now(), results, deferred)
+		job.retries[idol.ID] = retry
+		info := mergeActressInfosByPriority(infos...)
 		if info == nil {
 			continue
 		}
@@ -104,12 +135,17 @@ func EnrichIdolProfiles(ctx context.Context) error {
 		}
 		updated, err := db.Default().UpdateIdolProfile(ctx, idol.ID, info)
 		if err != nil {
+			retry.at = time.Now().Add(time.Hour)
+			job.retries[idol.ID] = retry
 			logging.Error("update idol profile failed idol=%d name=%s err=%v", idol.ID, idol.Name, err)
 			continue
 		}
 		if updated {
 			logging.Info("idol profile updated idol=%d name=%s code=%s", idol.ID, idol.Name, code)
 		}
+	}
+	if attempted > 0 {
+		logging.Info("attempted profile enrichment for %d idols", attempted)
 	}
 	return nil
 }
@@ -129,4 +165,27 @@ func idolLookupNames(name string, aliases []string) []string {
 		}
 	}
 	return append(preferred, other...)
+}
+
+func onlyMissingChineseName(idol db.JavIdolSummary) bool {
+	return idol.ChineseName == "" && idol.RomanName != "" && idol.HeightCM != nil &&
+		idol.BirthDate != nil && idol.Bust != nil && idol.Waist != nil && idol.Hips != nil && idol.Cup != nil
+}
+
+// 影片刮削和女优资料共用 AVBase 限速器，刮削期间让影片优先。
+func idolProfileProviders(idol db.JavIdolSummary, scraping bool) []scrape.Provider {
+	if idol.CoverCode == "" && scraping {
+		return nil
+	}
+	if onlyMissingChineseName(idol) {
+		return []scrape.Provider{scrape.ProviderJavModel}
+	}
+	if idol.CoverCode == "" {
+		return []scrape.Provider{scrape.ProviderAVBase, scrape.ProviderAVWiki, scrape.ProviderJavModel, scrape.ProviderJavDB}
+	}
+	providers := []scrape.Provider{scrape.ProviderAVBase, scrape.ProviderAVWiki, scrape.ProviderJavDatabase, scrape.ProviderJavModel, scrape.ProviderJavDB}
+	if scraping {
+		return providers[1:]
+	}
+	return providers
 }

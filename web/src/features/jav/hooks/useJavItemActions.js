@@ -41,7 +41,6 @@ export default function useJavItemActions({
   onOpenFile,
   hideActions = false,
   openFileLabel,
-  onOpenScreenshots,
   onOpenVideoManager,
   onManageVideoPlay,
   onManageVideoPlayAtTime,
@@ -167,12 +166,6 @@ export default function useJavItemActions({
     event.stopPropagation()
     if (!canOpen) return
     onOpenFile?.(openableVideos[0] || primaryVideo, item)
-  }
-
-  const handleOpenScreenshots = (event) => {
-    event.stopPropagation()
-    if (!canOpen) return
-    onOpenScreenshots?.(openableVideos[0] || primaryVideo, item)
   }
 
   const handleOpenVideoManager = (event) => {
@@ -488,9 +481,7 @@ export default function useJavItemActions({
     handleOpenCustomTags,
     favoriteCount,
     handleOpenJavFavorites,
-    canOpen,
     handleOpenCoverPreview,
-    handleOpenScreenshots,
     titleText,
     titleClampStyle,
     codeText,

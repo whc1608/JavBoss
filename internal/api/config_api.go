@@ -58,6 +58,7 @@ var javSortRuleFilterOrder = map[string]int{
 
 var validJavSortValues = map[string]struct{}{
 	"recent": {}, "recent_asc": {}, "code": {}, "code_desc": {},
+	"video_count": {}, "video_count_asc": {},
 	"duration": {}, "duration_asc": {}, "release": {}, "release_asc": {},
 	"watched": {}, "watched_asc": {}, "favorite_rating": {}, "favorite_rating_asc": {},
 }
@@ -134,11 +135,12 @@ func updateConfig(c *gin.Context) {
 		PlayerWindowWidth         *int                       `json:"player_window_width"`
 		PlayerWindowHeight        *int                       `json:"player_window_height"`
 		PlayerVolume              *int                       `json:"player_volume"`
+		PlayerHideTitleBar        *bool                      `json:"player_hide_title_bar"`
 		PlayerOntop               *bool                      `json:"player_ontop"`
 		PlayerReuseWindow         *bool                      `json:"player_reuse_window"`
 		PlayerResumePlayback      *bool                      `json:"player_resume_playback"`
-		PlayerShowHotkeyHint      *bool                      `json:"player_show_hotkey_hint"`
-		BrowserShowHotkeyHint     *bool                      `json:"browser_player_show_hotkey_hint"`
+		PlayerShowHotkeyHint      *bool                      `json:"player_show_hotkey_hint_v2"`
+		BrowserShowHotkeyHint     *bool                      `json:"browser_player_show_hotkey_hint_v2"`
 		PlayerHotkeys             []playerHotkeyPayload      `json:"player_hotkeys"`
 		WebHotkeys                []webHotkeyPayload         `json:"web_hotkeys"`
 		VideoWatchTimeIconMinutes *int                       `json:"video_watch_time_icon_minutes"`
@@ -489,6 +491,9 @@ func updateConfig(c *gin.Context) {
 		}
 		entries["player_volume"] = strconv.Itoa(volume)
 	}
+	if req.PlayerHideTitleBar != nil {
+		entries["player_hide_title_bar"] = strconv.FormatBool(*req.PlayerHideTitleBar)
+	}
 	if req.PlayerOntop != nil {
 		entries["player_ontop"] = strconv.FormatBool(*req.PlayerOntop)
 	}
@@ -499,13 +504,13 @@ func updateConfig(c *gin.Context) {
 		entries["player_resume_playback"] = strconv.FormatBool(*req.PlayerResumePlayback)
 	}
 	if req.PlayerShowHotkeyHint != nil {
-		entries["player_show_hotkey_hint"] = strconv.FormatBool(*req.PlayerShowHotkeyHint)
+		entries["player_show_hotkey_hint_v2"] = strconv.FormatBool(*req.PlayerShowHotkeyHint)
 	}
 	if req.BrowserResumePlayback != nil {
 		entries["browser_player_resume_playback"] = strconv.FormatBool(*req.BrowserResumePlayback)
 	}
 	if req.BrowserShowHotkeyHint != nil {
-		entries["browser_player_show_hotkey_hint"] = strconv.FormatBool(*req.BrowserShowHotkeyHint)
+		entries["browser_player_show_hotkey_hint_v2"] = strconv.FormatBool(*req.BrowserShowHotkeyHint)
 	}
 	if req.PlayerHotkeys != nil {
 		clean := make([]playerHotkeyPayload, 0, len(req.PlayerHotkeys))
@@ -528,11 +533,11 @@ func updateConfig(c *gin.Context) {
 				respondLocalizedError(c, http.StatusBadRequest, "播放器快捷键重复", "Duplicate player hotkeys")
 				return
 			}
-			if action != "seek" && action != "volume" && action != "screenshot" {
+			if action != "seek" && action != "volume" && action != "screenshot" && !mpv.IsPanelHotkey(action) {
 				respondLocalizedError(c, http.StatusBadRequest, "播放器快捷键动作无效", "Invalid player hotkey action")
 				return
 			}
-			if action != "screenshot" && item.Amount == 0 {
+			if (action == "seek" || action == "volume") && item.Amount == 0 {
 				respondLocalizedError(c, http.StatusBadRequest, "播放器快捷键数值不能为空", "Player hotkey amount is required")
 				return
 			}
@@ -653,6 +658,7 @@ func updateConfig(c *gin.Context) {
 		req.PlayerWindowWidth != nil ||
 		req.PlayerWindowHeight != nil ||
 		req.PlayerVolume != nil ||
+		req.PlayerHideTitleBar != nil ||
 		req.PlayerOntop != nil ||
 		req.PlayerReuseWindow != nil ||
 		req.PlayerResumePlayback != nil {
@@ -734,7 +740,7 @@ func normalizeProxyHost(host string) (string, bool) {
 }
 
 func normalizedPlayerHotkeyAmount(action string, amount float64) float64 {
-	if action == "screenshot" {
+	if action == "screenshot" || mpv.IsPanelHotkey(action) {
 		return 0
 	}
 	return amount
@@ -742,6 +748,8 @@ func normalizedPlayerHotkeyAmount(action string, amount float64) float64 {
 
 func normalizeJavSortValue(value string) string {
 	switch s := strings.ToLower(strings.TrimSpace(value)); s {
+	case "video_count_desc":
+		return "video_count"
 	case "watched_desc", "play_count", "play_count_desc":
 		return "watched"
 	case "play_count_asc":

@@ -358,9 +358,9 @@ export default function TopBar({
   favoriteGroupsError = null,
   favoriteGroupsLoading = false,
   favoriteManagerOpen = false,
-  favoriteRatingEnabled = false,
-  favoriteRatingMin = 0.5,
-  favoriteRatingMax = 5,
+  favoriteRatings = [],
+  idolSoloOnly = true,
+  onIdolSoloOnlyChange,
   idolProfileFilters = {},
   studioMovieType = '',
   onStudioMovieTypeChange,
@@ -373,8 +373,7 @@ export default function TopBar({
   javTab,
   onClearFilters,
   onFavoriteGroupSelect,
-  onFavoriteRatingEnabledChange,
-  onFavoriteRatingRangeChange,
+  onFavoriteRatingsChange,
   onIdolProfileFilterChange,
   onHome,
   onRandomClick,
@@ -382,6 +381,7 @@ export default function TopBar({
   onListIncludeLocalChange,
   onOpenFavoriteGroups,
   onOpenFilterEditor,
+  filterPresets,
   onOpenVideoTags,
   onApplyJavTags,
   onOpenFavoriteManager,
@@ -504,7 +504,7 @@ export default function TopBar({
           JavBoss
         </button>
         <div
-          className={`filter-topbar__controls ${isJavMode && javTab === 'studio' ? 'flex-wrap' : ''}`}
+          className={`filter-topbar__controls ${isJavMode && (javTab === 'studio' || javTab === 'list') ? 'flex-wrap' : isJavMode && javTab === 'idol' ? 'max-md:flex-wrap' : ''}`}
         >
           {!isJavMode ? (
             <div className="relative -ml-1 mr-4 shrink-0 border-r border-slate-200 pr-4 dark:border-ui-border">
@@ -602,11 +602,8 @@ export default function TopBar({
               disabled={filterItems.some(
                 (item) => item.key === 'jav-favorite-rating' && item.pinned
               )}
-              enabled={favoriteRatingEnabled}
-              min={favoriteRatingMin}
-              max={favoriteRatingMax}
-              onEnabledChange={onFavoriteRatingEnabledChange}
-              onRangeChange={onFavoriteRatingRangeChange}
+              ratings={favoriteRatings}
+              onChange={onFavoriteRatingsChange}
             />
           ) : null}
 
@@ -672,7 +669,10 @@ export default function TopBar({
           ) : null}
 
           {showFilterCluster ? (
-            <div className="filter-topbar__filter-cluster">
+            <div
+              className={`filter-topbar__filter-cluster ${filterPresets ? 'filter-topbar__filter-cluster--works' : ''}`}
+            >
+              {filterPresets}
               {filterItems.length > 0 ? (
                 <div
                   className="filter-topbar__conditions"
@@ -693,7 +693,7 @@ export default function TopBar({
               {onOpenFilterEditor ? (
                 <button
                   type="button"
-                  className="filter-clear-button"
+                  className="filter-clear-button filter-edit-button"
                   onClick={onOpenFilterEditor}
                   title={zh('编辑筛选条件', 'Edit filters')}
                   aria-label={zh('编辑筛选条件', 'Edit filters')}
@@ -711,6 +711,18 @@ export default function TopBar({
           ) : null}
 
           <div className="filter-topbar__actions">
+            {isJavMode && javTab === 'idol' ? (
+              <label className="mr-4 inline-flex h-[34px] shrink-0 cursor-pointer select-none items-center gap-1.5 whitespace-nowrap text-xs font-medium text-gray-700 dark:text-ui-secondary">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 cursor-pointer accent-ui-primary"
+                  name="idolSoloOnly"
+                  checked={idolSoloOnly}
+                  onChange={(event) => onIdolSoloOnlyChange(event.target.checked)}
+                />
+                {zh('仅显示有单体作品的女优', 'Only idols with solo works')}
+              </label>
+            ) : null}
             {hasSelection ? (
               <div
                 ref={selectionRef}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -597,17 +598,21 @@ func (store *Store) SearchJav(ctx context.Context, idolIDs []int64, tagIDs []int
 // UnknownSeriesID is a filter value only. Stored series IDs are always positive or NULL.
 const UnknownSeriesID int64 = -1
 
+// ValidJavFavoriteRating accepts half-point ratings from 0.5 to 5.
+func ValidJavFavoriteRating(rating float64) bool {
+	return rating >= 0.5 && rating <= 5 && math.Trunc(rating*2) == rating*2
+}
+
 // JavSearchFilters contains optional filters for a JAV list query.
 type JavSearchFilters struct {
-	StudioID          int64
-	SeriesID          int64
-	NoSeries          bool
-	SoloOnly          bool
-	ActorCounts       []int64
-	MovieType         string
-	FavoriteGroupID   int64
-	FavoriteRatingMin *float64
-	FavoriteRatingMax *float64
+	StudioID        int64
+	SeriesID        int64
+	NoSeries        bool
+	SoloOnly        bool
+	ActorCounts     []int64
+	MovieType       string
+	FavoriteGroupID int64
+	FavoriteRatings []float64
 	// IncludeRemote lets works without a local file appear in the list. The zero
 	// value is false, so every existing caller keeps the historical "only works
 	// with local files" behaviour; only an explicit caller opts in.
@@ -659,6 +664,13 @@ func (store *Store) SearchJavWithPrefixFilters(ctx context.Context, idolIDs []in
 		order = "jav.code ASC, jav.id ASC"
 	case "code_desc":
 		order = "jav.code DESC, jav.id DESC"
+	case "video_count", "video_count_desc", "video_count_asc":
+		order = "(?) DESC, jav.created_at DESC, jav.id DESC"
+		if sort == "video_count_asc" {
+			order = "(?) ASC, jav.created_at ASC, jav.id ASC"
+		}
+		orderExpr = clause.Expr{SQL: order, Vars: []any{store.visibleJavLocations(ctx, directoryIDs).Select("COUNT(*)")}}
+		useExpr = true
 	case "duration", "duration_desc":
 		order = "jav.duration_min DESC, jav.created_at DESC, jav.id DESC"
 	case "duration_asc":
@@ -905,8 +917,7 @@ func (store *Store) UpdateJav(ctx context.Context, javID int64, input JavUpdateI
 		}
 		if input.FavoriteRating != nil {
 			favoriteRating := *input.FavoriteRating
-			if math.IsNaN(favoriteRating) || math.IsInf(favoriteRating, 0) ||
-				favoriteRating < 0 || favoriteRating > 5 || favoriteRating*2 != math.Trunc(favoriteRating*2) {
+			if favoriteRating != 0 && !ValidJavFavoriteRating(favoriteRating) {
 				return errors.New("favorite rating must be 0 or between 0.5 and 5 in 0.5 increments")
 			}
 			updates["favorite_rating"] = favoriteRating
@@ -1471,44 +1482,26 @@ func (store *Store) DeleteJavTag(ctx context.Context, id int64) error {
 	if err := store.conn.WithContext(ctx).First(&tag, id).Error; err != nil {
 		return fmt.Errorf("find jav tag: %w", err)
 	}
-	return store.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("jav_tag_id = ?", id).Delete(&models.JavTagMap{}).Error; err != nil {
-			return fmt.Errorf("delete jav tag relations: %w", err)
-		}
-		if err := deleteJavTagIfUnusedTx(tx, id); err != nil {
-			return err
-		}
-		return nil
-	})
+	return store.DeleteJavTags(ctx, []int64{id})
 }
 
-// DeleteJavTags removes multiple user-created JAV tags and detaches them.
+// DeleteJavTags removes the selected tags and their relations across all providers.
 func (store *Store) DeleteJavTags(ctx context.Context, ids []int64) error {
 	cleanIDs := uniqueInt64s(ids)
 	if len(cleanIDs) == 0 {
 		return nil
 	}
 
-	var count int64
-	if err := store.conn.WithContext(ctx).
-		Table("jav_tag jt").
-		Where("jt.id IN ?", cleanIDs).
-		Where("COALESCE(jt.is_user, 0) = ?", true).
-		Count(&count).Error; err != nil {
-		return fmt.Errorf("find jav tags: %w", err)
-	}
-	if count != int64(len(cleanIDs)) {
-		return errors.New("tag is not user-defined")
-	}
-
 	return store.conn.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("jav_tag_id IN ? AND provider = ?", cleanIDs, int(metadata.ProviderUser)).Delete(&models.JavTagMap{}).Error; err != nil {
+		if err := tx.Where("jav_tag_id IN ?", cleanIDs).Delete(&models.JavTagMap{}).Error; err != nil {
 			return fmt.Errorf("delete jav tag relations: %w", err)
 		}
-		for _, id := range cleanIDs {
-			if err := deleteJavTagIfUnusedTx(tx, id); err != nil {
-				return err
-			}
+		result := tx.Where("id IN ?", cleanIDs).Delete(&models.JavTag{})
+		if result.Error != nil {
+			return fmt.Errorf("delete jav tags: %w", result.Error)
+		}
+		if result.RowsAffected != int64(len(cleanIDs)) {
+			return errors.New("jav tag not found")
 		}
 		return nil
 	})
@@ -1606,6 +1599,16 @@ func (store *Store) JavMatchesFilter(ctx context.Context, id int64, idolIDs, tag
 	return len(ids) > 0, nil
 }
 
+// Count file locations in the same directory scope as the videos on each card.
+func (store *Store) visibleJavLocations(ctx context.Context, directoryIDs []int64) *gorm.DB {
+	locations := store.conn.WithContext(ctx).
+		Table("video_location vl").
+		Joins("JOIN directory d ON d.id = vl.directory_id").
+		Where("vl.jav_id = jav.id").
+		Where(activeDirectoryWhereSQL("d"))
+	return applyDirectoryFilter(locations, "vl", directoryIDs)
+}
+
 func (store *Store) buildJavFilter(ctx context.Context, idolIDs []int64, tagIDs []int64, search, prefix string, directoryIDs []int64, filters JavSearchFilters) *gorm.DB {
 	q := store.conn.WithContext(ctx).Model(&models.Jav{})
 	visibleTagProviders := visibleJavTagProviders()
@@ -1615,15 +1618,7 @@ func (store *Store) buildJavFilter(ctx context.Context, idolIDs []int64, tagIDs 
 	// 落到文件上，所以无论开关如何都要求本地文件。
 	requireLocalFile := !filters.IncludeRemote || hasDirectoryScope
 	if requireLocalFile {
-		// Only include JAV entries that have at least one active file location.
-		validLocation := store.conn.WithContext(ctx).
-			Table("video_location vl").
-			Select("1").
-			Joins("JOIN directory d ON d.id = vl.directory_id").
-			Where("vl.jav_id = jav.id").
-			Where(activeDirectoryWhereSQL("d"))
-		validLocation = applyDirectoryFilter(validLocation, "vl", directoryIDs)
-		q = q.Where("EXISTS (?)", validLocation)
+		q = q.Where("EXISTS (?)", store.visibleJavLocations(ctx, directoryIDs).Select("1"))
 	}
 	if search != "" {
 		like := fmt.Sprintf("%%%s%%", search)
@@ -1647,11 +1642,8 @@ func (store *Store) buildJavFilter(ctx context.Context, idolIDs []int64, tagIDs 
 	if filters.FavoriteGroupID > 0 {
 		q = q.Joins("JOIN jav_favorite_map jfm_filter ON jfm_filter.entity_id = jav.id AND jfm_filter.entity_type = ? AND jfm_filter.jav_favorite_group_id = ?", JavFavoriteEntityJav, filters.FavoriteGroupID)
 	}
-	if filters.FavoriteRatingMin != nil {
-		q = q.Where("jav.favorite_rating >= ?", *filters.FavoriteRatingMin)
-	}
-	if filters.FavoriteRatingMax != nil {
-		q = q.Where("jav.favorite_rating <= ?", *filters.FavoriteRatingMax)
+	if len(filters.FavoriteRatings) > 0 {
+		q = q.Where("jav.favorite_rating IN ?", filters.FavoriteRatings)
 	}
 	switch filters.MovieType {
 	case "censored":
@@ -2531,14 +2523,15 @@ type JavIdolIntRange struct {
 	Max *int
 }
 
-// JavIdolFilters contains optional profile ranges for the idol list.
+// JavIdolFilters restricts the idol list by visible solo works and profile ranges.
 type JavIdolFilters struct {
-	Height JavIdolIntRange
-	Age    JavIdolIntRange
-	Cup    JavIdolIntRange
-	Bust   JavIdolIntRange
-	Waist  JavIdolIntRange
-	Hips   JavIdolIntRange
+	SoloOnly bool
+	Height   JavIdolIntRange
+	Age      JavIdolIntRange
+	Cup      JavIdolIntRange
+	Bust     JavIdolIntRange
+	Waist    JavIdolIntRange
+	Hips     JavIdolIntRange
 }
 
 // JavIdolCoverOption represents one visible JAV work that can be used as an idol card cover.
@@ -2604,6 +2597,15 @@ func (store *Store) buildVisibleIdolWorkCountQuery(ctx context.Context, director
 		Group("jim.jav_idol_id")
 }
 
+func (store *Store) withIdolSummary(ctx context.Context, base *gorm.DB, directoryIDs []int64) *gorm.DB {
+	return base.
+		Select("ji.id, ji.name, ji.roman_name, ji.chinese_name, ji.height_cm, ji.birth_date, ji.bust, ji.waist, ji.hips, ji.cup, COALESCE(idol_work_counts.work_count, 0) AS work_count, ji.cover_jav_id, COALESCE(NULLIF(cover_jav.code, ''), solo_idols.cover_code) AS cover_code, COALESCE(ji.cover_crop_left, 0.53) AS cover_crop_left, COALESCE(favorite_counts.favorite_count, 0) AS favorite_count").
+		Joins("LEFT JOIN (?) idol_work_counts ON idol_work_counts.jav_idol_id = ji.id", store.buildVisibleIdolWorkCountQuery(ctx, directoryIDs)).
+		Joins("LEFT JOIN (?) solo_idols ON solo_idols.jav_idol_id = ji.id", store.buildVisibleSoloIdolCoverQuery(ctx, directoryIDs)).
+		Joins("LEFT JOIN jav cover_jav ON cover_jav.id = ji.cover_jav_id").
+		Joins("LEFT JOIN (?) favorite_counts ON favorite_counts.jav_idol_id = ji.id", store.buildIdolFavoriteCountQuery(ctx))
+}
+
 // GetJavIdolSummary returns an existing idol for previews and edit responses,
 // regardless of whether the idol has visible solo works.
 func (store *Store) GetJavIdolSummary(ctx context.Context, idolID int64, directoryIDs []int64) (*JavIdolSummary, error) {
@@ -2612,13 +2614,7 @@ func (store *Store) GetJavIdolSummary(ctx context.Context, idolID int64, directo
 	}
 
 	var item JavIdolSummary
-	tx := store.conn.WithContext(ctx).
-		Table("jav_idol ji").
-		Select("ji.id, ji.name, ji.roman_name, ji.chinese_name, ji.height_cm, ji.birth_date, ji.bust, ji.waist, ji.hips, ji.cup, COALESCE(idol_work_counts.work_count, 0) AS work_count, ji.cover_jav_id, COALESCE(NULLIF(cover_jav.code, ''), solo_idols.cover_code) AS cover_code, COALESCE(ji.cover_crop_left, 0.53) AS cover_crop_left, COALESCE(favorite_counts.favorite_count, 0) AS favorite_count").
-		Joins("LEFT JOIN (?) idol_work_counts ON idol_work_counts.jav_idol_id = ji.id", store.buildVisibleIdolWorkCountQuery(ctx, directoryIDs)).
-		Joins("LEFT JOIN (?) solo_idols ON solo_idols.jav_idol_id = ji.id", store.buildVisibleSoloIdolCoverQuery(ctx, directoryIDs)).
-		Joins("LEFT JOIN jav cover_jav ON cover_jav.id = ji.cover_jav_id").
-		Joins("LEFT JOIN (?) favorite_counts ON favorite_counts.jav_idol_id = ji.id", store.buildIdolFavoriteCountQuery(ctx)).
+	tx := store.withIdolSummary(ctx, store.conn.WithContext(ctx).Table("jav_idol ji"), directoryIDs).
 		Where("ji.id = ?", idolID).
 		Limit(1).
 		Scan(&item)
@@ -2705,15 +2701,16 @@ func (store *Store) ListJavIdols(ctx context.Context, search, sort string, limit
 		filters = filterOptions[0]
 	}
 	filterDate := time.Now().UTC()
-	soloIdols := store.buildVisibleSoloIdolCoverQuery(ctx, directoryIDs)
+	base := store.conn.WithContext(ctx).Table("jav_idol ji")
+	base = applyJavIdolFavoriteGroup(base, favoriteGroupID)
+	base = applyJavIdolSearch(base, search)
+	base = applyJavIdolFilters(base, filters, filterDate)
 
-	countBase := store.conn.WithContext(ctx).
-		Table("jav_idol ji").
-		Joins("JOIN (?) solo_idols ON solo_idols.jav_idol_id = ji.id", soloIdols)
-	countBase = applyJavIdolFavoriteGroup(countBase, favoriteGroupID)
-	countBase = applyJavIdolSearch(countBase, search)
-	countBase = applyJavIdolFilters(countBase, filters, filterDate)
-
+	// Keep work counts and cover details out of the pagination count.
+	countBase := base.Session(&gorm.Session{})
+	if filters.SoloOnly {
+		countBase = countBase.Joins("JOIN (?) solo_idols ON solo_idols.jav_idol_id = ji.id", store.buildVisibleSoloIdolCoverQuery(ctx, directoryIDs))
+	}
 	var total int64
 	if err := countBase.Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count jav idols: %w", err)
@@ -2763,23 +2760,11 @@ func (store *Store) ListJavIdols(ctx context.Context, search, sort string, limit
 	if useFavoriteOrder {
 		order = "jifm_filter.sort_order ASC, ji.name ASC, ji.id ASC"
 	}
-	base := store.conn.WithContext(ctx).
-		Table("jav_idol ji").
-		Joins("JOIN (?) solo_idols ON solo_idols.jav_idol_id = ji.id", soloIdols).
-		Joins("LEFT JOIN (?) favorite_counts ON favorite_counts.jav_idol_id = ji.id", store.buildIdolFavoriteCountQuery(ctx)).
-		Joins("JOIN jav_idol_map jim ON jim.jav_idol_id = ji.id").
-		Joins("JOIN jav j ON j.id = jim.jav_id").
-		Joins("JOIN video_location vl ON vl.jav_id = j.id").
-		Joins("JOIN directory d ON d.id = vl.directory_id").
-		Where(activeDirectoryWhereSQL("d"))
-	base = applyJavIdolFavoriteGroup(base, favoriteGroupID)
-	base = applyDirectoryFilter(base, "vl", directoryIDs)
-	base = applyJavIdolSearch(base, search)
-	base = applyJavIdolFilters(base, filters, filterDate)
+	base = store.withIdolSummary(ctx, base, directoryIDs)
+	if filters.SoloOnly {
+		base = base.Where("solo_idols.jav_idol_id IS NOT NULL")
+	}
 	if err := base.
-		Joins("LEFT JOIN jav cover_jav ON cover_jav.id = ji.cover_jav_id").
-		Select("ji.id, ji.name, ji.roman_name, ji.chinese_name, ji.height_cm, ji.birth_date, ji.bust, ji.waist, ji.hips, ji.cup, COUNT(DISTINCT j.id) AS work_count, ji.cover_jav_id, COALESCE(NULLIF(cover_jav.code, ''), solo_idols.cover_code) AS cover_code, COALESCE(ji.cover_crop_left, 0.53) AS cover_crop_left, COALESCE(favorite_counts.favorite_count, 0) AS favorite_count").
-		Group("ji.id, ji.name, ji.roman_name, ji.chinese_name, ji.height_cm, ji.birth_date, ji.bust, ji.waist, ji.hips, ji.cup, ji.cover_jav_id, cover_jav.code, ji.cover_crop_left, solo_idols.cover_code, favorite_counts.favorite_count").
 		Order(order).
 		Limit(limit).
 		Offset(offset).
@@ -2828,33 +2813,35 @@ func (store *Store) attachJavIdolAliases(ctx context.Context, items []JavIdolSum
 	indexByID := make(map[int64]int, len(items))
 	for i, item := range items {
 		if item.ID > 0 {
-			ids = append(ids, item.ID)
+			if _, seen := indexByID[item.ID]; !seen {
+				ids = append(ids, item.ID)
+			}
 			indexByID[item.ID] = i
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	var rows []struct {
-		JavIdolID int64  `gorm:"column:jav_idol_id"`
-		Alias     string `gorm:"column:alias"`
-	}
-	if err := store.conn.WithContext(ctx).
-		Model(&models.JavIdolAlias{}).
-		Select("jav_idol_id, alias").
-		Where("jav_idol_id IN ?", ids).
-		Order("alias ASC").
-		Scan(&rows).Error; err != nil {
-		return fmt.Errorf("load jav idol aliases: %w", err)
-	}
-	for _, row := range rows {
-		index, ok := indexByID[row.JavIdolID]
-		if !ok {
-			continue
+	// Each ID uses one SQLite bind parameter, and profile queues can span the whole library.
+	for chunk := range slices.Chunk(ids, 500) {
+		var rows []struct {
+			JavIdolID int64  `gorm:"column:jav_idol_id"`
+			Alias     string `gorm:"column:alias"`
 		}
-		alias := strings.TrimSpace(row.Alias)
-		if alias != "" {
-			items[index].Aliases = append(items[index].Aliases, alias)
+		if err := store.conn.WithContext(ctx).
+			Model(&models.JavIdolAlias{}).
+			Select("jav_idol_id, alias").
+			Where("jav_idol_id IN ?", chunk).
+			Order("alias ASC").
+			Scan(&rows).Error; err != nil {
+			return fmt.Errorf("load jav idol aliases: %w", err)
+		}
+		for _, row := range rows {
+			index, ok := indexByID[row.JavIdolID]
+			if !ok {
+				continue
+			}
+			alias := strings.TrimSpace(row.Alias)
+			if alias != "" {
+				items[index].Aliases = append(items[index].Aliases, alias)
+			}
 		}
 	}
 	return nil
@@ -3163,14 +3150,16 @@ func (store *Store) FindIdolSoloCode(ctx context.Context, idolID int64) (string,
 	return strings.TrimSpace(codes[0]), nil
 }
 
-// ListIdolsMissingProfile returns idols with incomplete profiles and their lookup aliases.
-// 上游改成只查有单人作品封面的偶像，并带出别名供多名字重试。
+// ListIdolsMissingProfile queues visible solo performers first, shuffling within each group.
+// CoverCode here comes only from a visible solo work, never a manually selected cover.
 func (store *Store) ListIdolsMissingProfile(ctx context.Context) ([]JavIdolSummary, error) {
 	var idols []JavIdolSummary
 	soloIdols := store.buildVisibleSoloIdolCoverQuery(ctx, nil)
 	if err := store.conn.WithContext(ctx).
-		Model(&models.JavIdol{}).Select("jav_idol.id, jav_idol.name").
-		Joins("JOIN (?) solo_idols ON solo_idols.jav_idol_id = jav_idol.id", soloIdols).
+		Model(&models.JavIdol{}).Select(`jav_idol.id, jav_idol.name, solo_idols.cover_code,
+            roman_name, chinese_name, height_cm, birth_date, bust, waist, hips, cup`).
+		Joins("JOIN (?) visible ON visible.jav_idol_id = jav_idol.id", store.buildVisibleIdolWorkCountQuery(ctx, nil)).
+		Joins("LEFT JOIN (?) solo_idols ON solo_idols.jav_idol_id = jav_idol.id", soloIdols).
 		Where(`
 (
   roman_name IS NULL OR roman_name = '' OR
@@ -3182,7 +3171,7 @@ func (store *Store) ListIdolsMissingProfile(ctx context.Context) ([]JavIdolSumma
   hips IS NULL OR
   cup IS NULL
 )`).
-		Order("id").
+		Order("solo_idols.cover_code IS NULL, RANDOM()").
 		Find(&idols).Error; err != nil {
 		return nil, fmt.Errorf("list idols missing profile: %w", err)
 	}
@@ -4493,6 +4482,9 @@ func (store *Store) MergeJavIdols(ctx context.Context, canonicalID int64, source
 		if err := moveJavIdolFavoriteMapsTx(tx, canonicalID, cleanSourceIDs); err != nil {
 			return err
 		}
+		if err := moveJavPresetReferencesTx(tx, JavFavoriteEntityIdol, canonicalID, cleanSourceIDs); err != nil {
+			return err
+		}
 		if err := inheritJavIdolCoverTx(tx, canonical, sources); err != nil {
 			return err
 		}
@@ -4562,6 +4554,9 @@ func mergeJavStudiosTx(tx *gorm.DB, canonical models.JavStudio, sources []models
 		Where("studio_id IN ?", cleanSourceIDs).
 		Update("studio_id", canonicalID).Error; err != nil {
 		return fmt.Errorf("move jav studio series: %w", err)
+	}
+	if err := moveJavPresetReferencesTx(tx, JavFavoriteEntityStudio, canonicalID, cleanSourceIDs); err != nil {
+		return err
 	}
 	if err := moveJavStudioFavoriteMapsTx(tx, canonicalID, cleanSourceIDs); err != nil {
 		return err

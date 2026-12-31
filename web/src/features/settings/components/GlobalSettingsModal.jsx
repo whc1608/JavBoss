@@ -1,7 +1,7 @@
 import SettingsTabs from '@/features/settings/components/SettingsTabs'
 import StudioRebuildSettings from '@/features/settings/components/StudioRebuildSettings'
 import SubtitleSettings from '@/features/settings/components/SubtitleSettings'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Switch } from '@mui/material'
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded'
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined'
@@ -79,6 +79,7 @@ const SETTINGS_SECTIONS = [
 const PLAYER_BASIC_DEFAULTS = {
   windowWidth: 80,
   windowHeight: 80,
+  hideTitleBar: false,
   ontop: false,
   reuseWindow: true,
   resumePlayback: true,
@@ -163,6 +164,8 @@ export default function GlobalSettingsModal({
   onSaveInitialViewMode,
   playerWindowWidth,
   playerWindowHeight,
+  playerOS,
+  playerHideTitleBar,
   playerOntop,
   playerReuseWindow,
   playerResumePlayback,
@@ -206,6 +209,7 @@ export default function GlobalSettingsModal({
   const [savingPlayerBasic, setSavingPlayerBasic] = useState(false)
   const [playerWindowWidthInput, setPlayerWindowWidthInput] = useState('')
   const [playerWindowHeightInput, setPlayerWindowHeightInput] = useState('')
+  const [playerHideTitleBarInput, setPlayerHideTitleBarInput] = useState(false)
   const [playerOntopInput, setPlayerOntopInput] = useState(false)
   const [playerReuseWindowInput, setPlayerReuseWindowInput] = useState(true)
   const [playerResumePlaybackInput, setPlayerResumePlaybackInput] = useState(true)
@@ -235,13 +239,14 @@ export default function GlobalSettingsModal({
     activeSection === 'directories' && serverOS === 'darwin' && !containerMode
   const checkTools = open && (activeSection === 'tools' || macOSDirectories)
 
-  const normalizedPlayerHotkeys = parsePlayerHotkeys(playerHotkeys)
+  const normalizedPlayerHotkeys = useMemo(() => parsePlayerHotkeys(playerHotkeys), [playerHotkeys])
   const ffmpegInstalledLabel =
     ffmpegStatus?.source === 'builtin' ? zh('已内置', 'Built in') : zh('已安装', 'Installed')
 
   const resetPlayerBasicInputs = () => {
     setPlayerWindowWidthInput(String(PLAYER_BASIC_DEFAULTS.windowWidth))
     setPlayerWindowHeightInput(String(PLAYER_BASIC_DEFAULTS.windowHeight))
+    setPlayerHideTitleBarInput(PLAYER_BASIC_DEFAULTS.hideTitleBar)
     setPlayerOntopInput(PLAYER_BASIC_DEFAULTS.ontop)
     setPlayerReuseWindowInput(PLAYER_BASIC_DEFAULTS.reuseWindow)
     setPlayerResumePlaybackInput(PLAYER_BASIC_DEFAULTS.resumePlayback)
@@ -283,6 +288,7 @@ export default function GlobalSettingsModal({
       setInitialViewModeError('')
       setPlayerWindowWidthInput(String(playerWindowWidth ?? PLAYER_BASIC_DEFAULTS.windowWidth))
       setPlayerWindowHeightInput(String(playerWindowHeight ?? PLAYER_BASIC_DEFAULTS.windowHeight))
+      setPlayerHideTitleBarInput(playerHideTitleBar ?? PLAYER_BASIC_DEFAULTS.hideTitleBar)
       setPlayerOntopInput(playerOntop ?? PLAYER_BASIC_DEFAULTS.ontop)
       setPlayerReuseWindowInput(playerReuseWindow ?? PLAYER_BASIC_DEFAULTS.reuseWindow)
       setPlayerResumePlaybackInput(playerResumePlayback ?? PLAYER_BASIC_DEFAULTS.resumePlayback)
@@ -311,6 +317,7 @@ export default function GlobalSettingsModal({
     initialViewMode,
     playerWindowWidth,
     playerWindowHeight,
+    playerHideTitleBar,
     playerOntop,
     playerReuseWindow,
     playerResumePlayback,
@@ -501,17 +508,13 @@ export default function GlobalSettingsModal({
               </p>
             ) : defaultPlayerInput === 'system' ? (
               <p className="mt-1 text-sm text-zinc-500 dark:text-ui-faint">
-                {zh(
-                  '使用系统关联的默认程序播放视频，',
-                  'Open videos with the system’s default app. '
-                )}
+                {zh('使用系统默认程序播放视频，', 'Open videos with the system’s default app. ')}
                 <strong className="font-semibold text-amber-700 dark:text-amber-300">
-                  {zh('此方式无法统计观看时长。', 'Watch time cannot be tracked. ')}
+                  {zh(
+                    '此方式无法使用 JavBoss 内置的观看时长统计、字幕下载、视频截图等功能。',
+                    'Built-in JavBoss features such as watch time tracking, subtitle downloads, and video screenshots are unavailable with this option.'
+                  )}
                 </strong>
-                {zh(
-                  '批量播放需将 M3U8 文件关联到支持播放列表的播放器。',
-                  'For bulk playback, associate M3U8 files with a player that supports playlists.'
-                )}
               </p>
             ) : defaultPlayerInput === 'browser' ? (
               <p className="mt-1 text-sm text-zinc-500 dark:text-ui-faint">
@@ -829,8 +832,8 @@ export default function GlobalSettingsModal({
                 </label>
                 <p className="text-xs text-zinc-500 dark:text-ui-faint">
                   {zh(
-                    '在网页播放器打开视频时显示当前快捷键说明。',
-                    'Show the current shortcut guide when the web player opens a video.'
+                    '关闭后您仍可在播放时按下 Tab 显示/隐藏 此信息。',
+                    'When disabled, you can still press Tab during playback to show or hide this guide.'
                   )}
                 </p>
               </section>
@@ -869,7 +872,7 @@ export default function GlobalSettingsModal({
                     try {
                       await onSaveBrowserPlayerSettings?.({
                         browser_player_resume_playback: browserPlayerResumePlaybackInput,
-                        browser_player_show_hotkey_hint: browserPlayerShowHotkeyHintInput,
+                        browser_player_show_hotkey_hint_v2: browserPlayerShowHotkeyHintInput,
                       })
                       setBrowserPlayerSuccess(
                         zh('网页播放器设置保存成功', 'Web player settings saved')
@@ -971,6 +974,28 @@ export default function GlobalSettingsModal({
                   <label className="flex items-center gap-3 text-sm font-semibold text-zinc-800 dark:text-ui-text">
                     <input
                       type="checkbox"
+                      checked={playerShowHotkeyHintInput}
+                      onChange={(e) => {
+                        setPlayerShowHotkeyHintInput(e.target.checked)
+                        setPlayerBasicError('')
+                        setPlayerBasicSuccess('')
+                      }}
+                      className="h-4 w-4 rounded"
+                    />
+                    <span>{zh('启动时显示快捷键配置', 'Show Shortcuts on Startup')}</span>
+                  </label>
+                  <p className="text-xs text-zinc-500 dark:text-ui-faint">
+                    {zh(
+                      '关闭后您仍可在播放时按下 Tab 显示/隐藏 此信息。',
+                      'When disabled, you can still press Tab during playback to show or hide this guide.'
+                    )}
+                  </p>
+                </section>
+
+                <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-ui-border">
+                  <label className="flex items-center gap-3 text-sm font-semibold text-zinc-800 dark:text-ui-text">
+                    <input
+                      type="checkbox"
                       checked={playerOntopInput}
                       onChange={(e) => {
                         setPlayerOntopInput(e.target.checked)
@@ -981,13 +1006,25 @@ export default function GlobalSettingsModal({
                     />
                     <span>{zh('播放器强行置顶', 'Keep Player On Top')}</span>
                   </label>
-                  <p className="text-xs text-zinc-500 dark:text-ui-faint">
-                    {zh(
-                      '开启后，mpv 播放器窗口会保持置顶。',
-                      'When enabled, the mpv player window stays on top.'
-                    )}
-                  </p>
                 </section>
+
+                {playerOS === 'darwin' && (
+                  <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-ui-border">
+                    <label className="flex items-center gap-3 text-sm font-semibold text-zinc-800 dark:text-ui-text">
+                      <input
+                        type="checkbox"
+                        checked={playerHideTitleBarInput}
+                        onChange={(e) => {
+                          setPlayerHideTitleBarInput(e.target.checked)
+                          setPlayerBasicError('')
+                          setPlayerBasicSuccess('')
+                        }}
+                        className="h-4 w-4 rounded"
+                      />
+                      <span>{zh('隐藏播放器标题栏', 'Hide Player Title Bar')}</span>
+                    </label>
+                  </section>
+                )}
 
                 <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-ui-border">
                   <label className="flex items-center gap-3 text-sm font-semibold text-zinc-800 dark:text-ui-text">
@@ -1034,28 +1071,6 @@ export default function GlobalSettingsModal({
                     {zh(
                       'mpv 会记住每个视频的播放位置，下次播放同一文件时自动恢复。',
                       'mpv remembers each video position and resumes the same file automatically.'
-                    )}
-                  </p>
-                </section>
-
-                <section className="space-y-3 border-t border-zinc-200 pt-5 dark:border-ui-border">
-                  <label className="flex items-center gap-3 text-sm font-semibold text-zinc-800 dark:text-ui-text">
-                    <input
-                      type="checkbox"
-                      checked={playerShowHotkeyHintInput}
-                      onChange={(e) => {
-                        setPlayerShowHotkeyHintInput(e.target.checked)
-                        setPlayerBasicError('')
-                        setPlayerBasicSuccess('')
-                      }}
-                      className="h-4 w-4 rounded"
-                    />
-                    <span>{zh('启动时显示快捷键配置', 'Show Shortcuts on Startup')}</span>
-                  </label>
-                  <p className="text-xs text-zinc-500 dark:text-ui-faint">
-                    {zh(
-                      '在 mpv 打开视频时显示当前快捷键说明。',
-                      'Show the current shortcut guide when mpv opens a video.'
                     )}
                   </p>
                 </section>
@@ -1113,11 +1128,14 @@ export default function GlobalSettingsModal({
                       await onSavePlayerBasicSettings?.({
                         player_window_width: width,
                         player_window_height: height,
+                        ...(playerOS === 'darwin'
+                          ? { player_hide_title_bar: playerHideTitleBarInput }
+                          : {}),
                         player_ontop: playerOntopInput,
                         player_reuse_window: playerReuseWindowInput,
                         player_resume_playback: playerResumePlaybackInput,
                         player_volume: volume,
-                        player_show_hotkey_hint: playerShowHotkeyHintInput,
+                        player_show_hotkey_hint_v2: playerShowHotkeyHintInput,
                       })
                       setPlayerBasicSuccess(
                         zh('MPV播放器设置保存成功', 'MPV player settings saved')
@@ -1136,20 +1154,7 @@ export default function GlobalSettingsModal({
               </div>
             </div>
           ) : (
-            <>
-              <div className="mb-4">
-                <h4 className="text-sm font-semibold text-zinc-800 dark:text-ui-text">
-                  {zh('快捷键', 'Shortcuts')}
-                </h4>
-                <p className="mt-1 text-xs text-zinc-500 dark:text-ui-faint">
-                  {zh(
-                    '正数表示增加，负数表示减少。`Space` 和 `Escape` 仍固定用于播放/暂停和关闭播放器。',
-                    'Positive numbers increase, negative numbers decrease. `Space` and `Escape` remain reserved for play/pause and close.'
-                  )}
-                </p>
-              </div>
-              <PlayerSettingsModal hotkeys={normalizedPlayerHotkeys} onSave={onSavePlayerHotkeys} />
-            </>
+            <PlayerSettingsModal hotkeys={normalizedPlayerHotkeys} onSave={onSavePlayerHotkeys} />
           )}
         </section>
         {currentPlayerTab === 'basic' && (

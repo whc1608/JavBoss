@@ -1,7 +1,9 @@
+import ScreenshotButton from '@/features/video/components/ScreenshotButton'
 import UncensoredBadge from '@/features/jav/components/UncensoredBadge'
 import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import Tooltip from '@/shared/ui/Tooltip'
 import CropRoundedIcon from '@mui/icons-material/CropRounded'
+import JavScreenshotsModal from '@/features/jav/components/JavScreenshotsModal'
 import JavCoverCropModal from '@/features/jav/components/JavCoverCropModal'
 import useJavItemActions from '@/features/jav/hooks/useJavItemActions'
 import { fetchJavSimilar, fetchJavSimilarFresh, resolveJavByCode } from '@/features/jav/api'
@@ -56,6 +58,8 @@ const similarBatchSize = 5
 
 function JavCard(props) {
   const { portrait = false, highSaturationTags = true } = props
+  const [screenshots, setScreenshots] = useState(null)
+  const canViewScreenshots = props.item?.videos?.some((video) => video?.id > 0)
   const [coverCropEditorOpen, setCoverCropEditorOpen] = useState(false)
   const openJavDetail = useContext(JavDetailNavigationContext)
   const translateTitle = useStore((state) => preferChineseTitle(state.config))
@@ -285,9 +289,8 @@ function JavCard(props) {
     handleOpenCustomTags,
     favoriteCount,
     handleOpenJavFavorites,
-    canOpen,
     handleOpenCoverPreview,
-    handleOpenScreenshots,
+    onManageVideoPlayAtTime,
     titleText,
     titleClampStyle,
     codeText,
@@ -604,7 +607,7 @@ function JavCard(props) {
           {/* 本地新增：hideActions 可隐藏封面上的编辑/标签/收藏按钮组 */}
           {!hideActions ? (
             <>
-              <Tooltip title={zh('编辑 JAV', 'Edit JAV')}>
+              <Tooltip title={zh('编辑 JAV 信息', 'Edit JAV info')}>
                 <button
                   type="button"
                   className={`jav-card-cover-action card-modal-trigger card-hover-focus-visible absolute top-2 z-10 flex ${coverButtonSizeClassName} items-center justify-center rounded-full bg-black/65 text-white opacity-0 shadow-lg shadow-black/40 transition hover:bg-black/80 group-hover:opacity-100 [@media(hover:none)]:opacity-100 ${portrait ? 'jav-card-portrait-cover-action jav-card-cover-edit right-[4.5rem]' : 'right-[5.5rem]'}`}
@@ -642,7 +645,7 @@ function JavCard(props) {
               </button>
             </>
           ) : null}
-          {cover || canOpen ? (
+          {cover || canViewScreenshots ? (
             <div
               className={`jav-card-cover-action card-hover-focus-visible absolute bottom-2 right-2 z-10 flex items-center opacity-0 transition-opacity group-hover:opacity-100 ${portrait ? 'gap-1' : 'gap-2'}`}
             >
@@ -671,21 +674,20 @@ function JavCard(props) {
                   />
                 </button>
               ) : null}
-              <button
-                type="button"
-                onClick={handleOpenScreenshots}
-                disabled={!canOpen}
-                title={zh('查看截图', 'View screenshots')}
-                aria-label={zh('查看截图', 'View screenshots')}
+              <ScreenshotButton
+                onOpen={(anchor) => setScreenshots({ anchor })}
+                disabled={!canViewScreenshots}
                 className={`card-modal-trigger flex ${coverButtonSizeClassName} items-center justify-center rounded-full text-white shadow-lg shadow-black/60 ${
-                  canOpen ? 'bg-black/70 hover:bg-black/85' : 'cursor-not-allowed bg-black/30'
+                  canViewScreenshots
+                    ? 'bg-black/70 hover:bg-black/85'
+                    : 'cursor-not-allowed bg-black/30'
                 }`}
               >
                 <PhotoLibraryOutlinedIcon
                   className={`text-white ${portrait ? 'h-4 w-4' : 'h-5 w-5'}`}
                   fontSize="inherit"
                 />
-              </button>
+              </ScreenshotButton>
               {/* 本地新增：用系统默认程序打开视频文件 */}
               {handleOpenFile ? (
                 <Tooltip title={openFileLabel || zh('用默认程序打开', 'Open with default app')}>
@@ -1311,6 +1313,15 @@ function JavCard(props) {
         </div>
       </div>
       <JavItemEditors {...model} />
+      {screenshots && (
+        <JavScreenshotsModal
+          anchor={screenshots.anchor}
+          videos={item.videos}
+          title={titleText}
+          onClose={() => setScreenshots(null)}
+          onPlayAtTime={onManageVideoPlayAtTime}
+        />
+      )}
       {coverCropEditorOpen ? (
         <JavCoverCropModal item={item} src={cover} onClose={() => setCoverCropEditorOpen(false)} />
       ) : null}

@@ -17,10 +17,11 @@ const playerWindowSizeConfigKey = "player_window_size"
 const playerWindowWidthConfigKey = "player_window_width"
 const playerWindowHeightConfigKey = "player_window_height"
 const playerVolumeConfigKey = "player_volume"
+const playerHideTitleBarConfigKey = "player_hide_title_bar"
 const playerOntopConfigKey = "player_ontop"
 const playerReuseWindowConfigKey = "player_reuse_window"
 const playerResumePlaybackConfigKey = "player_resume_playback"
-const playerShowHotkeyHintConfigKey = "player_show_hotkey_hint"
+const playerShowHotkeyHintConfigKey = "player_show_hotkey_hint_v2"
 
 const (
 	defaultWindowWidth  = 80
@@ -37,7 +38,23 @@ type hotkeyConfig struct {
 	Amount float64 `json:"amount"`
 }
 
-var defaultHotkeys = []hotkeyConfig{
+var panelDefaults = []hotkeyConfig{
+	{Key: "1", Action: "toggle-playlist"},
+	{Key: "2", Action: "toggle-screenshots"},
+	{Key: "3", Action: "previous-screenshot"},
+	{Key: "4", Action: "next-screenshot"},
+}
+
+func IsPanelHotkey(action string) bool {
+	for _, panel := range panelDefaults {
+		if action == panel.Action {
+			return true
+		}
+	}
+	return false
+}
+
+var defaultHotkeys = append([]hotkeyConfig{
 	{Key: "a", Action: "seek", Amount: -1},
 	{Key: "z", Action: "seek", Amount: 1},
 	{Key: "s", Action: "seek", Amount: -5},
@@ -49,7 +66,7 @@ var defaultHotkeys = []hotkeyConfig{
 	{Key: "q", Action: "volume", Amount: -5},
 	{Key: "w", Action: "volume", Amount: 5},
 	{Key: "e", Action: "screenshot", Amount: 0},
-}
+}, panelDefaults...)
 
 var (
 	inputConfMu      sync.Mutex
@@ -156,23 +173,27 @@ func buildInputConfContent() (string, error) {
 			continue
 		}
 
+		var command string
 		switch item.Action {
 		case "seek":
-			lines = append(lines, fmt.Sprintf("%s no-osd seek %s exact", keyName, formatAmount(item.Amount)))
+			command = "no-osd seek " + formatAmount(item.Amount) + " exact"
 		case "volume":
-			lines = append(lines, fmt.Sprintf("%s no-osd add volume %s", keyName, formatAmount(item.Amount)))
+			command = "no-osd add volume " + formatAmount(item.Amount)
 		case "screenshot":
-			lines = append(lines, fmt.Sprintf("%s screenshot", keyName))
+			command = "script-message-to playlist_sidebar take-screenshot"
+		default:
+			if !IsPanelHotkey(item.Action) {
+				continue
+			}
+			command = "script-binding playlist_sidebar/" + item.Action
+		}
+		lines = append(lines, keyName+" "+command)
+		if upper := strings.ToUpper(keyName); upper != keyName {
+			lines = append(lines, upper+" "+command)
 		}
 	}
 
-	lines = append(lines,
-		"1 script-binding playlist_sidebar/toggle-playlist",
-		"2 script-binding playlist_sidebar/toggle-screenshots",
-		"3 script-binding playlist_sidebar/previous-screenshot",
-		"4 script-binding playlist_sidebar/next-screenshot",
-		"TAB script-binding playlist_sidebar/toggle-hotkey-hint",
-	)
+	lines = append(lines, "TAB script-binding playlist_sidebar/toggle-hotkey-hint")
 	lines = append(lines, "SPACE cycle pause")
 	lines = append(lines, "MBTN_LEFT_DBL cycle fullscreen")
 	lines = append(lines, buildEscapeHotkeyBinding())
@@ -180,18 +201,17 @@ func buildInputConfContent() (string, error) {
 }
 
 func buildEscapeHotkeyBinding() string {
-	if loadConfiguredPlayerReuseWindow() {
-		restoreFocusCommand := buildFocusRestoreCommand()
-		restoreFocusSuffix := ""
-		if restoreFocusCommand != "" {
-			restoreFocusSuffix = "; " + restoreFocusCommand
-		}
-		if loadConfiguredPlayerResumePlayback() {
-			return "ESC write-watch-later-config; stop; set window-minimized yes" + restoreFocusSuffix
-		}
-		return "ESC stop; set window-minimized yes" + restoreFocusSuffix
+	if !loadConfiguredPlayerReuseWindow() {
+		return "ESC quit"
 	}
-	return "ESC quit"
+	action := "set window-minimized yes"
+	if runtime.GOOS == "darwin" {
+		action = "script-message-to window_geometry hide-player"
+	}
+	if loadConfiguredPlayerResumePlayback() {
+		return "ESC write-watch-later-config; stop; " + action
+	}
+	return "ESC stop; " + action
 }
 
 func buildStartupHotkeyHint() (string, error) {
@@ -201,31 +221,44 @@ func buildStartupHotkeyHint() (string, error) {
 	}
 
 	parts := make([]string, 0, len(hotkeys)+11)
-	var screenshots []string
+	keys := make(map[string][]string)
 	for _, item := range hotkeys {
 		keyName, ok := keyName(item.Key)
 		if !ok {
 			continue
 		}
+		keyName = strings.ToUpper(keyName)
 		switch item.Action {
 		case "seek":
 			parts = append(parts, fmt.Sprintf("%s：进度 %s 秒", keyName, formatSignedAmount(item.Amount)))
 		case "volume":
 			parts = append(parts, fmt.Sprintf("%s：音量 %s%%", keyName, formatSignedAmount(item.Amount)))
-		case "screenshot":
-			screenshots = append(screenshots, keyName+"：截图")
+		default:
+			keys[item.Action] = append(keys[item.Action], keyName)
+		}
+	}
+	addHints := func(action, label string) {
+		for _, key := range keys[action] {
+			parts = append(parts, key+"："+label)
 		}
 	}
 	parts = append(parts, "空格：暂停/继续", buildEscapeHotkeyHint())
-	parts = append(parts, "1：展开/收起播放列表", "2：展开/收起视频截图", "")
-	parts = append(parts, screenshots...)
-	parts = append(parts, "3：跳转到上一张截图", "4：跳转到下一张截图", "右键点击截图：删除截图", "")
-	parts = append(parts, "Tab：显示/隐藏快捷键提示", "你可在「设置 → 播放器 → MPV播放器」里关闭此信息显示")
+	addHints("toggle-playlist", "展开/收起播放列表")
+	addHints("toggle-screenshots", "展开/收起视频截图")
+	parts = append(parts, "")
+	addHints("screenshot", "截图")
+	addHints("previous-screenshot", "跳转到上一张截图")
+	addHints("next-screenshot", "跳转到下一张截图")
+	parts = append(parts, "右键点击截图：删除截图", "")
+	parts = append(parts, "TAB：显示/隐藏 此快捷键提示", "您可在「设置 → 播放器 → MPV播放器」里关闭此信息的自动显示")
 	return strings.Join(parts, "\n"), nil
 }
 
 func buildEscapeHotkeyHint() string {
 	if loadConfiguredPlayerReuseWindow() {
+		if runtime.GOOS == "darwin" {
+			return "ESC：停止播放并隐藏"
+		}
 		return "ESC：停止播放并最小化"
 	}
 	return "ESC：退出播放器"
@@ -259,10 +292,6 @@ func cloneDefaultHotkeys() []hotkeyConfig {
 }
 
 func normalizeHotkeys(items []hotkeyConfig) []hotkeyConfig {
-	if len(items) == 0 {
-		return nil
-	}
-
 	normalized := make([]hotkeyConfig, 0, len(items))
 	seen := make(map[string]struct{}, len(items))
 	for _, item := range items {
@@ -272,11 +301,16 @@ func normalizeHotkeys(items []hotkeyConfig) []hotkeyConfig {
 		}
 
 		action := strings.ToLower(strings.TrimSpace(item.Action))
-		if action != "seek" && action != "volume" && action != "screenshot" {
-			continue
-		}
-		if action != "screenshot" && item.Amount == 0 {
-			continue
+		switch action {
+		case "seek", "volume":
+			if item.Amount == 0 {
+				continue
+			}
+		default:
+			if action != "screenshot" && !IsPanelHotkey(action) {
+				continue
+			}
+			item.Amount = 0
 		}
 		if action == "volume" && (item.Amount < -100 || item.Amount > 100) {
 			continue
@@ -291,18 +325,10 @@ func normalizeHotkeys(items []hotkeyConfig) []hotkeyConfig {
 		normalized = append(normalized, hotkeyConfig{
 			Key:    key,
 			Action: action,
-			Amount: normalizedHotkeyAmount(action, item.Amount),
+			Amount: item.Amount,
 		})
 	}
-
 	return normalized
-}
-
-func normalizedHotkeyAmount(action string, amount float64) float64 {
-	if action == "screenshot" {
-		return 0
-	}
-	return amount
 }
 
 func normalizeHotkeyKey(raw string) string {
@@ -419,10 +445,12 @@ func writeConfig() (string, error) {
 }
 
 func buildConfigContent() (string, error) {
-	windowWidth, windowHeight, volume, ontop, err := loadConfiguredPlayerBaseSettings()
+	cfg, err := loadPlayerConfig()
 	if err != nil {
-		return "", err
+		logging.Error("list player base config failed, using defaults: %v", err)
+		cfg = nil
 	}
+	windowWidth, windowHeight, volume, ontop := playerBaseSettings(cfg)
 	resumePlayback := loadConfiguredPlayerResumePlayback()
 
 	lines := []string{
@@ -438,7 +466,14 @@ func buildConfigContent() (string, error) {
 		"watch-later-options-remove=sub-pos,osd-margin-y",
 	}
 	if runtime.GOOS == "darwin" {
-		lines = append(lines, "border=no")
+		if cfg[playerHideTitleBarConfigKey] == "true" {
+			lines = append(lines, "border=no")
+		}
+		if loadConfiguredPlayerReuseWindow() {
+			// JavBoss activates the player on playback. Do not let mpv reclaim
+			// focus when stop reconfigures its idle window after Escape.
+			lines = append(lines, "focus-on=never")
+		}
 	}
 	lines = append(lines,
 		"auto-window-resize=no",
@@ -453,13 +488,7 @@ func centeredWindowGeometry(width, height int) string {
 	return fmt.Sprintf("%d%%x%d%%+50%%+50%%", width, height)
 }
 
-func loadConfiguredPlayerBaseSettings() (int, int, int, bool, error) {
-	cfg, err := loadPlayerConfig()
-	if err != nil {
-		logging.Error("list player base config failed, using defaults: %v", err)
-		return defaultWindowWidth, defaultWindowHeight, defaultVolume, defaultOntop, nil
-	}
-
+func playerBaseSettings(cfg map[string]string) (int, int, int, bool) {
 	windowWidth := defaultWindowWidth
 	windowHeight := defaultWindowHeight
 	if raw := strings.TrimSpace(cfg[playerWindowSizeConfigKey]); raw != "" {
@@ -496,7 +525,7 @@ func loadConfiguredPlayerBaseSettings() (int, int, int, bool, error) {
 		}
 	}
 
-	return windowWidth, windowHeight, volume, ontop, nil
+	return windowWidth, windowHeight, volume, ontop
 }
 
 func loadConfiguredPlayerReuseWindow() bool {

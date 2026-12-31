@@ -302,9 +302,7 @@ export async function fetchJavs({
   soloOnly = false,
   actorCounts = [],
   movieType = '',
-  favoriteRatingEnabled = false,
-  favoriteRatingMin = 0.5,
-  favoriteRatingMax = 5,
+  favoriteRatings = [],
   sort = '',
   seed = null,
   favoriteGroupId = null,
@@ -321,9 +319,7 @@ export async function fetchJavs({
     soloOnly,
     actorCounts,
     movieType,
-    favoriteRatingEnabled,
-    favoriteRatingMin,
-    favoriteRatingMax,
+    favoriteRatings,
     favoriteGroupId,
     includeLocal,
   })
@@ -348,9 +344,7 @@ export function javFilterParams({
   soloOnly = false,
   actorCounts = [],
   movieType = '',
-  favoriteRatingEnabled = false,
-  favoriteRatingMin = 0.5,
-  favoriteRatingMax = 5,
+  favoriteRatings = [],
   favoriteGroupId = null,
   includeLocal = true,
 } = {}) {
@@ -364,10 +358,7 @@ export function javFilterParams({
   if (movieType) params.set('movie_type', movieType)
   if (actorCounts.length) params.set('actor_counts', actorCounts.join(','))
   else if (soloOnly) params.set('solo', '1')
-  if (favoriteRatingEnabled) {
-    params.set('favorite_rating_min', String(favoriteRatingMin))
-    params.set('favorite_rating_max', String(favoriteRatingMax))
-  }
+  if (favoriteRatings.length) params.set('favorite_ratings', favoriteRatings.join(','))
   if (favoriteGroupId) params.set('favorite_group_id', String(favoriteGroupId))
   // 只有关掉「含本地」时才传，避免给默认请求增加噪音参数。
   if (!includeLocal) params.set('include_local', '0')
@@ -660,6 +651,7 @@ export async function fetchJavIdols({
   search = '',
   sort = '',
   favoriteGroupId = null,
+  soloOnly = false,
   profileFilters = {},
   signal,
 } = {}) {
@@ -669,6 +661,7 @@ export async function fetchJavIdols({
   if (search) params.set('search', search)
   if (sort) params.set('sort', sort)
   if (favoriteGroupId) params.set('favorite_group_id', String(favoriteGroupId))
+  if (soloOnly) params.set('solo', '1')
   for (const key of ['height', 'age', 'cup', 'bust', 'waist', 'hips']) {
     const value = profileFilters?.[key]
     if (!value?.enabled) continue
@@ -694,10 +687,16 @@ export async function createJavIdol(name) {
   return res.json()
 }
 
-export async function fetchJavIdolSidebar({ search = '', favoriteGroupId, signal } = {}) {
+export async function fetchJavIdolSidebar({
+  search = '',
+  favoriteGroupId,
+  soloOnly = true,
+  signal,
+} = {}) {
   const params = new URLSearchParams()
   if (search) params.set('search', search)
   if (favoriteGroupId) params.set('favorite_group_id', String(favoriteGroupId))
+  if (!soloOnly) params.set('solo', '0')
   const query = params.size ? `?${params.toString()}` : ''
   const res = await apiFetch(`/jav/idols/sidebar${query}`, { signal })
   if (!res.ok) throw await apiError(res)
@@ -992,4 +991,24 @@ export async function scrapeRequest(path, options = {}) {
   const res = await apiFetch('/jav/scrape/' + path, { cache: 'no-store', ...options })
   if (!res.ok) throw await apiError(res)
   return res.status === 204 ? null : res.json()
+}
+
+export async function fetchJavFilterPresets(signal) {
+  const response = await apiFetch('/jav/filter-presets', { signal })
+  if (!response.ok) throw await apiError(response)
+  return response.json()
+}
+
+export async function saveJavFilterPreset(id, changes) {
+  const response = await apiFetch(id ? `/jav/filter-presets/${id}` : '/jav/filter-presets', {
+    method: id ? 'PATCH' : 'POST',
+    headers: jsonHeaders,
+    body: JSON.stringify(changes),
+  })
+  if (!response.ok) throw await apiError(response)
+}
+
+export async function deleteJavFilterPreset(id) {
+  const response = await apiFetch(`/jav/filter-presets/${id}`, { method: 'DELETE' })
+  if (!response.ok) throw await apiError(response)
 }

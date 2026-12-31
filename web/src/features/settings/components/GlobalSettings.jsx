@@ -132,6 +132,8 @@ export default function GlobalSettings({ onToast, open, onClose, initialSection 
         Number.parseInt(config?.player_window_size, 10) ||
         80
       }
+      playerOS={config?.runtime_player_os ?? config?.runtime_os}
+      playerHideTitleBar={configFlag(config?.player_hide_title_bar)}
       playerOntop={
         config?.player_ontop == null
           ? false
@@ -155,10 +157,10 @@ export default function GlobalSettings({ onToast, open, onClose, initialSection 
         config?.player_volume === '0' ? 0 : Number.parseInt(config?.player_volume, 10) || 70
       }
       playerShowHotkeyHint={
-        config?.player_show_hotkey_hint == null
+        config?.player_show_hotkey_hint_v2 == null
           ? true
           : !['0', 'false', 'no', 'off'].includes(
-              String(config.player_show_hotkey_hint).trim().toLowerCase()
+              String(config.player_show_hotkey_hint_v2).trim().toLowerCase()
             )
       }
       onSavePlayerBasicSettings={async (payload) => {
@@ -166,7 +168,7 @@ export default function GlobalSettings({ onToast, open, onClose, initialSection 
         useStore.setState({ config: cfg })
       }}
       browserPlayerResumePlayback={configFlag(config?.browser_player_resume_playback, true)}
-      browserPlayerShowHotkeyHint={configFlag(config?.browser_player_show_hotkey_hint, true)}
+      browserPlayerShowHotkeyHint={configFlag(config?.browser_player_show_hotkey_hint_v2, true)}
       onSaveBrowserPlayerSettings={async (payload) => {
         const cfg = await updateConfig(payload)
         useStore.setState({ config: cfg })

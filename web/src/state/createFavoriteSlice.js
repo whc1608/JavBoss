@@ -97,9 +97,7 @@ export function createFavoriteSlice({ set, get }) {
       )
       await reconcile(type, true)
     },
-    javFavoriteRatingEnabled: false,
-    javFavoriteRatingMin: 0.5,
-    javFavoriteRatingMax: 5,
+    javFavoriteRatings: [],
     javFavoriteGroupId: null,
     // 「含本地」按作用域各存一份，互不影响：
     // javListIncludeLocal 控制主列表与收藏夹，javSimilarIncludeLocal 控制卡片推荐面板。
