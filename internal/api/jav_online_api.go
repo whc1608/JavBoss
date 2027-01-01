@@ -39,7 +39,12 @@ func getJavOnlineStream(c *gin.Context) {
 		return
 	}
 
-	source, err := online.Resolve(c.Request.Context(), code)
+	var source online.Source
+	if c.Query("refresh") == "1" {
+		source, err = online.ResolveFresh(c.Request.Context(), code)
+	} else {
+		source, err = online.Resolve(c.Request.Context(), code)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, online.ErrNotFound):
@@ -53,6 +58,12 @@ func getJavOnlineStream(c *gin.Context) {
 		return
 	}
 
+	// 解析成功后立刻在后台预热 HLS 播放列表（重写+首批分片预取），
+	// 手机真正请求播放列表时可直接命中，避免慢速 CDN 拖慢起播甚至让 VLC 超时。
+	if source.StreamType == "hls" || strings.Contains(strings.ToLower(source.StreamURL), ".m3u8") {
+		online.WarmHLSPlaylist(source.StreamURL, source.PageURL)
+	}
+
 	c.Header("Cache-Control", "no-store")
 	c.JSON(http.StatusOK, gin.H{
 		"code":        code,
@@ -62,5 +73,6 @@ func getJavOnlineStream(c *gin.Context) {
 		"stream_type": source.StreamType,
 		"kind":        source.Kind,
 		"qualities":   source.Qualities,
+		"relay_token": online.HLSRelayToken(),
 	})
 }

@@ -19,9 +19,12 @@ const (
 	javxyWorkerBase = "https://worker.javxy.cc.cd"
 	javxyClientID   = "laosiji-new"
 	javxyCacheTTL   = 20 * time.Minute
-	javxyTimeout    = 20 * time.Second
+	javxyTimeout    = 6 * time.Second
 	javxyMaxBytes   = 1 << 20
 	javxyStatusTTL  = 5 * time.Minute
+	// javxyBlockTTL skips probing the trailer provider for a while after it
+	// failed completely, so its timeouts never delay the full-stream lookup.
+	javxyBlockTTL = 5 * time.Minute
 )
 
 // javxyEndpoints returns the trailer API bases in preference order. The main
@@ -45,6 +48,9 @@ var (
 
 	javxyStatusMu    sync.Mutex
 	javxyStatusCache = make(map[string]javxyStatusEntry)
+
+	javxyBlockMu      sync.Mutex
+	javxyBlockedUntil time.Time
 )
 
 type javxyStatusEntry struct {
@@ -59,6 +65,39 @@ type javxyResponse struct {
 	Source    string            `json:"source"`
 	Type      string            `json:"type"`
 	Urls      []string          `json:"urls"`
+}
+
+// resolveJavxyCached applies the provider cache and temporarily skips the
+// trailer provider after a failed lookup so its timeouts do not add latency.
+func resolveJavxyCached(ctx context.Context, code string, fresh bool) (Source, error) {
+	key := strings.ToUpper(strings.TrimSpace(code))
+	if key == "" {
+		return Source{}, ErrNotFound
+	}
+	if fresh {
+		javxyBlockMu.Lock()
+		javxyBlockedUntil = time.Time{}
+		javxyBlockMu.Unlock()
+	} else {
+		if source, ok := loadJavxyCached(key); ok {
+			return source, nil
+		}
+		javxyBlockMu.Lock()
+		blocked := time.Now().Before(javxyBlockedUntil)
+		javxyBlockMu.Unlock()
+		if blocked {
+			return Source{}, ErrNotFound
+		}
+	}
+	source, err := resolveJavxy(ctx, code)
+	if err != nil {
+		javxyBlockMu.Lock()
+		javxyBlockedUntil = time.Now().Add(javxyBlockTTL)
+		javxyBlockMu.Unlock()
+		return Source{}, err
+	}
+	storeJavxyCached(key, source)
+	return source, nil
 }
 
 // resolveJavxy asks the public JavBoss userscript worker for a playable sample
@@ -149,7 +188,7 @@ func javxyProxyAvailable(base string) bool {
 	if ok && time.Now().Before(entry.expires) {
 		return entry.available
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	target := fmt.Sprintf("%s/api/trailers/proxy/status?client=%s", base, javxyClientID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)

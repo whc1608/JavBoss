@@ -20,6 +20,9 @@ func NewRouter(staticDir string, auth *AuthService) *gin.Engine {
 	router.Use(ginLogger(), gin.Recovery(), extensionAPIAccess())
 	router.GET("/healthz", handleHealth)
 	registerAuthRoutes(router, auth)
+	// 在线 HLS 中转端点：地址内含进程级随机能力 token（见 online.HLSRelayToken），
+	// 不依赖会话 Cookie，让无法注入 Cookie/VLC 的播放器也能直接经服务端中转播放。
+	registerOnlineHLSRelayRoutes(router)
 	protected := router.Group("/")
 	protected.Use(requireAuth(auth))
 	registerExtensionRoutes(protected)
